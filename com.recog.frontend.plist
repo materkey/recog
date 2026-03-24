@@ -15,7 +15,7 @@
     <string>/Users/user/projects/recog/frontend</string>
 
     <key>RunAtLoad</key>
-    <false/>
+    <true/>
 
     <key>KeepAlive</key>
     <dict>
