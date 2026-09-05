@@ -9,9 +9,13 @@
 
 import { readFileSync } from 'node:fs';
 
-const manifest = JSON.parse(
+import { createManifest } from '../scripts/conference-hosts.js';
+
+const template = JSON.parse(
   readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'),
 );
+
+const manifest = createManifest(template, { jitsi: ['https://meet.example.org'], matrix: ['https://element.example.org'] });
 
 const EC_PATTERN = 'https://element.example.org/widgets/element-call/*';
 const EC_IFRAME_URL = 'https://element.example.org/widgets/element-call/index.html';
@@ -99,5 +103,21 @@ describe('manifest Element Call scoping', () => {
     const war = manifest.web_accessible_resources[0];
     expect(war.matches).toContain('https://element.example.org/*');
     expect(war.matches).not.toContain(EC_PATTERN);
+  });
+});
+
+
+describe('manifest configuration boundaries', () => {
+  test('empty config - building manifest - retains built-ins only', () => {
+    expect(createManifest(template, { jitsi: [], matrix: [] })).toEqual(template);
+    expect(template.host_permissions).toEqual(['https://*.ktalk.ru/*', 'https://meet.vas3k.cloud/*']);
+  });
+
+  test('custom Jitsi config - building manifest - allows only the exact host', () => {
+    const patterns = manifest.content_scripts.flatMap(entry => entry.matches);
+    expect(patterns.some(pattern => matchPatternMatches(pattern, 'https://meet.example.org/room'))).toBe(true);
+    expect(patterns.some(pattern => matchPatternMatches(pattern, 'https://other.example.org/room'))).toBe(false);
+    expect(patterns.some(pattern => matchPatternMatches(pattern, 'https://meet.example.org.evil.test/room'))).toBe(false);
+    expect(patterns).not.toContain('<all_urls>');
   });
 });

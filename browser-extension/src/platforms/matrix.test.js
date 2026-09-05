@@ -8,6 +8,7 @@
  * unit-tested here; the live fiber-walk against a real Element Call bundle is
  * covered by the manual e2e task.
  *
+ * @jest-environment-options {"url": "https://element.example.org/widgets/element-call/index.html"}
  * @jest-environment jsdom
  */
 
@@ -144,6 +145,12 @@ describe('buildMeetingUrl / buildMeetingTitle', () => {
   test('synthesizes a canonical #/room/<roomId> Element URL', () => {
     expect(buildMeetingUrl('!uNYpZ:matrix.example.org')).toBe(
       'https://element.example.org/#/room/!uNYpZ:matrix.example.org'
+    );
+  });
+
+  test('different Element origin - building room URL - preserves that deployment', () => {
+    expect(buildMeetingUrl('!room:matrix.example.org', 'https://another-element.example.org')).toBe(
+      'https://another-element.example.org/#/room/!room:matrix.example.org'
     );
   });
 

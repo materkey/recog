@@ -59,7 +59,7 @@ describe('getMeetingUrl', () => {
     expect(getMeetingUrl()).toBe(MATRIX_URL);
   });
 
-  test('falls back to window.location.href for ktalk/vas3k/vkkovalev', () => {
+  test('falls back to window.location.href for ktalk/vas3k/jitsi', () => {
     mockAdapter = ktalkAdapter;
     mockPlatform = 'ktalk';
     expect(getMeetingUrl()).toBe(window.location.href);
