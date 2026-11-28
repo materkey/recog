@@ -238,3 +238,18 @@ fn a_session_that_is_missing_or_empty_when_replayed_then_an_error_naming_it() {
     assert!(missing.starts_with(&format!("{}: ", dir.path().join("missing").display())), "{missing}");
     assert_eq!(nothing, format!("{} holds no events", empty.display()));
 }
+
+#[test]
+fn missing_capture_window_when_replayed_then_live_misses_stay_separate_and_recorded_words_are_used() {
+    let frozen = audio_key(Audio::I16(&REFINED));
+    let asr = ReplayAsr::from_events(&[asr_event(
+        "transcribe_capture_with_timestamps",
+        &[frozen],
+        r#"{"text":"Да","words":[["Да",80,120]]}"#,
+    )]);
+    assert_eq!(asr.transcribe_capture_with_timestamps(&FIRST, None).unwrap(), Transcription::default());
+    assert!(asr.misses().is_empty());
+    assert_eq!(asr.transcribe_capture_with_timestamps(&REFINED, None).unwrap().words[0].start, 80);
+    assert_eq!(asr.transcribe_with_timestamps(&REFINED, None).unwrap(), Transcription::default());
+    assert_eq!(asr.misses(), ["transcribe_with_timestamps"]);
+}

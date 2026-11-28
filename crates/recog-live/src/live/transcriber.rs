@@ -30,12 +30,13 @@ use crate::config::{
     VAD_RMS_THRESHOLD,
 };
 use crate::golden::{AsrOutput, Audio, GoldenRecorder};
+use crate::live::capture_refine::CaptureRefine;
 use crate::live::parts::{Conference, LiveAsr, LiveCapture};
 use crate::live::text::{deduplicate, last_words, pcm_is_silent, rms_f32};
 use crate::live::{SILENCE_CHECK_INTERVAL_S, SYSTEM_AUDIO_SPEAKER};
 use crate::log::Logger;
 use crate::per_speaker::{BatchedChunk, PerSpeakerIngest};
-use crate::refine::{RefineResult, RefineTarget, RefineTask, RefineWorker};
+use crate::refine::{RefineResult, RefineSource, RefineTarget, RefineTask, RefineWorker};
 
 /// Where stdout text goes: `sys.stdout.write(text)`, no newline added.
 pub type Out = Arc<dyn Fn(&str) + Send + Sync>;
@@ -157,6 +158,7 @@ struct State {
     recent_system_segments: VecDeque<RecentSegment>,
     mic: Option<SourceState>,
     sys: Option<SourceState>,
+    mic_refine: Option<CaptureRefine>,
     pcm_prev_words: HashMap<String, Vec<String>>,
     pcm_pid_state: HashMap<String, PidState>,
     /// pid → (segment_id, pid_audio_ms_start, pid_audio_ms_end), oldest first.
@@ -588,12 +590,20 @@ impl Live {
     /// What ASR failed with.
     pub fn refine_transcribe(
         &self,
-        pcm: &[i16],
+        task: &RefineTask,
         should_abort: Option<&dyn Fn() -> bool>,
     ) -> Result<Transcription, AsrError> {
-        let result = self.asr.transcribe_with_timestamps(pcm, should_abort)?;
+        let pcm = &task.pcm_samples;
+        let (call, result) = match task.source {
+            RefineSource::Participant(_) => {
+                ("transcribe_with_timestamps", self.asr.transcribe_with_timestamps(pcm, should_abort)?)
+            }
+            RefineSource::Microphone => {
+                ("transcribe_capture_with_timestamps", self.asr.transcribe_capture_with_timestamps(pcm, should_abort)?)
+            }
+        };
         if let Some(golden) = self.golden_now() {
-            golden.asr("transcribe_with_timestamps", &[Audio::I16(pcm)], AsrOutput::Timed(&result));
+            golden.asr(call, &[Audio::I16(pcm)], AsrOutput::Timed(&result));
         }
         Ok(result)
     }
@@ -842,6 +852,9 @@ impl Live {
         self.submit_unrefined_speech();
         {
             let mut st = lock(&self.state);
+            if let Some(mut capture) = st.mic_refine.take() {
+                self.offer_capture_window(&mut capture, RefineSource::Microphone, true);
+            }
             self.generation.fetch_add(1, Ordering::SeqCst);
             st.recent_system_segments.clear();
             if st.mic.is_some() {
@@ -1141,11 +1154,79 @@ impl Live {
         Ok(())
     }
 
+    /// Store the row and advance its source window under the same generation lock.
+    fn capture_segment(
+        &self,
+        source: RefineSource,
+        audio: Option<&NextChunk>,
+        muted: bool,
+        mut row: Option<NewSegment>,
+        generation: i64,
+    ) -> Result<i64, String> {
+        let mut st = lock(&self.state);
+        if !self.is_current_recording(generation) {
+            return Ok(0);
+        }
+        let Some(storage) = self.storage() else { return Ok(0) };
+        let enabled = audio.is_some() && self.refine_worker().is_some_and(|w| !w.is_paused());
+        let id = row
+            .as_mut()
+            .map(|r| {
+                r.refinable = enabled;
+                storage.append_segment(r).map_err(storage_error)
+            })
+            .transpose()?;
+        if let Some(next) = audio.filter(|_| enabled)
+            && let Some(meeting) = storage.current_meeting_path()
+        {
+            self.advance_capture(&mut st.mic_refine, source, meeting, next, muted, id);
+        }
+        Ok(id.unwrap_or(0))
+    }
+
+    fn advance_capture(
+        &self,
+        slot: &mut Option<CaptureRefine>,
+        source: RefineSource,
+        meeting: PathBuf,
+        next: &NextChunk,
+        muted: bool,
+        id: Option<i64>,
+    ) {
+        if slot.as_ref().is_some_and(|s| !s.continues(&meeting, next.epoch))
+            && let Some(mut previous) = slot.take()
+        {
+            self.offer_capture_window(&mut previous, source.clone(), true);
+        }
+        let stream = slot.get_or_insert_with(|| CaptureRefine::new(meeting, next.epoch));
+        stream.append(&next.chunk, muted, id);
+        self.offer_capture_window(stream, source, false);
+    }
+
+    fn offer_capture_window(&self, stream: &mut CaptureRefine, source: RefineSource, forced: bool) {
+        if let Some(task) = stream.take(source, self.generation(), self.env.clock.wall(), forced)
+            && let Some(worker) = self.refine_worker()
+        {
+            worker.submit(task);
+        }
+    }
+
     /// `_handle_mic_chunk`: the user's own speech, under the profile's name.
     ///
     /// # Errors
     /// The segment could not be appended.
     pub fn handle_mic_chunk(&self, text: &str, timestamp: &str, chunk_time: f64, chunk_gen: i64) -> Result<(), String> {
+        self.mic_chunk(text, timestamp, chunk_time, chunk_gen, None)
+    }
+
+    fn mic_chunk(
+        &self,
+        text: &str,
+        timestamp: &str,
+        chunk_time: f64,
+        chunk_gen: i64,
+        audio: Option<&NextChunk>,
+    ) -> Result<(), String> {
         let name = self.mic_speaker_name();
         let (is_continuation, audio_offset) = {
             let mut st = lock(&self.state);
@@ -1163,25 +1244,19 @@ impl Live {
             (continuation, s.audio_offset)
         };
         self.push_line(format!("\n**{name}** *[{timestamp}]*: {text}\n"));
-        let mut segment_id = 0;
-        if let Some(storage) = self.storage()
-            && self.generation() == chunk_gen
-        {
-            segment_id = storage
-                .append_segment(&NewSegment {
-                    speaker: name.clone(),
-                    speaker_id: "local".into(),
-                    text: text.to_owned(),
-                    is_local: true,
-                    is_continuation,
-                    uncertain: false,
-                    uncertain_reason: String::new(),
-                    audio_offset_ms: audio_offset,
-                    captured_at: Some(chunk_time),
-                    refinable: false,
-                })
-                .map_err(storage_error)?;
-        }
+        let segment = NewSegment {
+            speaker: name.clone(),
+            speaker_id: "local".into(),
+            text: text.to_owned(),
+            is_local: true,
+            is_continuation,
+            uncertain: false,
+            uncertain_reason: String::new(),
+            audio_offset_ms: audio_offset,
+            captured_at: Some(chunk_time),
+            refinable: false,
+        };
+        let segment_id = self.capture_segment(RefineSource::Microphone, audio, false, Some(segment), chunk_gen)?;
         if let Some(conference) = self.conference() {
             conference.send_transcript(&TranscriptLine {
                 speaker: name,
@@ -1431,17 +1506,39 @@ impl Live {
         }
         let chunk_gen = self.generation();
         let Some(next) = self.next_chunk(capture, is_mic, chunk_gen) else { return Ok(()) };
+        self.process_audio_chunk(is_mic, &next, chunk_gen)
+    }
+
+    fn process_audio_chunk(&self, is_mic: bool, next: &NextChunk, chunk_gen: i64) -> Result<(), String> {
         let rms = rms_f32(&next.chunk);
         let ingest = self.ingest();
-        if !self.write_chunk_audio(is_mic, &next, rms, ingest.as_ref(), chunk_gen)? {
+        if !self.write_chunk_audio(is_mic, next, rms, ingest.as_ref(), chunk_gen)? {
             return Ok(());
         }
         let Some(fallback_mixed) = self.pcm_transport_gate(is_mic, ingest.as_ref())? else { return Ok(()) };
-        if !self.speech_wanted(is_mic, rms) {
+        self.recognize_capture(is_mic, next, chunk_gen, rms, fallback_mixed)
+    }
+
+    fn recognize_capture(
+        &self,
+        is_mic: bool,
+        next: &NextChunk,
+        chunk_gen: i64,
+        rms: f64,
+        fallback_mixed: bool,
+    ) -> Result<(), String> {
+        let muted = is_mic && self.conference().is_some_and(|c| c.is_local_mic_muted());
+        let text = if muted || rms < VAD_RMS_THRESHOLD { Ok(None) } else { self.chunk_text(is_mic, next, chunk_gen) };
+        let Ok(text) = text else {
+            self.hold_for_retry(is_mic, next, chunk_gen);
             return Ok(());
+        };
+        if let Some(text) = text {
+            self.handle_chunk_text(is_mic, &text, next, chunk_gen, fallback_mixed)?;
+        } else if is_mic {
+            self.capture_segment(RefineSource::Microphone, Some(next), muted, None, chunk_gen)?;
         }
-        let Some(text) = self.chunk_text(is_mic, &next, chunk_gen) else { return Ok(()) };
-        self.handle_chunk_text(is_mic, &text, &next, chunk_gen, fallback_mixed)
+        Ok(())
     }
 
     fn capture_of(&self, is_mic: bool) -> Option<&Arc<dyn LiveCapture>> {
@@ -1514,33 +1611,16 @@ impl Live {
         Ok(degraded_now.then_some(true))
     }
 
-    /// Whether the chunk goes to ASR: not the muted microphone, not below the VAD
-    /// threshold, recording still allowed.
-    fn speech_wanted(&self, is_mic: bool, rms: f64) -> bool {
-        if is_mic && self.conference().is_some_and(|c| c.is_local_mic_muted()) {
-            return false;
-        }
-        if rms < VAD_RMS_THRESHOLD {
-            return false;
-        }
-        self.is_recording_active()
+    fn chunk_text(&self, is_mic: bool, next: &NextChunk, chunk_gen: i64) -> Result<Option<String>, AsrError> {
+        let Some(text) = self.transcribe_direct(&next.chunk)? else { return Ok(None) };
+        Ok(self.accept_chunk_text(is_mic, next, chunk_gen, &text))
     }
 
-    /// The chunk's text after dedup against the source's last words, which it then
-    /// replaces; None for no text or a changed recording. A chunk ASR could not serve
-    /// is held for a retry.
-    fn chunk_text(&self, is_mic: bool, next: &NextChunk, chunk_gen: i64) -> Option<String> {
-        let text = match self.transcribe_direct(&next.chunk) {
-            Ok(text) => text?,
-            Err(_) => {
-                self.hold_for_retry(is_mic, next, chunk_gen);
-                return None;
-            }
-        };
+    fn accept_chunk_text(&self, is_mic: bool, next: &NextChunk, chunk_gen: i64, text: &str) -> Option<String> {
         if text.is_empty() {
             return None;
         }
-        let text = self.deduplicated(is_mic, &text, next.start_ts).filter(|t| !t.is_empty())?;
+        let text = self.deduplicated(is_mic, text, next.start_ts).filter(|t| !t.is_empty())?;
         if !self.is_current_recording(chunk_gen) {
             return None;
         }
@@ -1588,7 +1668,7 @@ impl Live {
             self.write_out("\n");
         }
         if is_mic {
-            self.handle_mic_chunk(text, &timestamp, chunk_time, chunk_gen)
+            self.mic_chunk(text, &timestamp, chunk_time, chunk_gen, Some(next))
         } else if self.use_ktalk() {
             self.handle_ktalk_chunk(
                 text,
@@ -1770,11 +1850,12 @@ impl Live {
         if task.meeting_generation != self.generation() {
             return None;
         }
+        let RefineSource::Participant(pid) = &task.source else { return None };
         let meeting_path = self.storage()?.current_meeting_path()?;
         let task_end_ms = task.offset_base_ms + PCM_REFINE_WINDOW_S * 1000.0;
         let segments: Vec<(i64, f64, f64)> = st
             .pcm_live_segments
-            .get(&task.pid)?
+            .get(pid)?
             .iter()
             .copied()
             .filter(|&(_, start, end)| end >= task.offset_base_ms && start <= task_end_ms)
@@ -1827,6 +1908,9 @@ impl Live {
         target: &RefineTarget,
         rebased: &[(f64, String)],
     ) -> Vec<(i64, String)> {
+        if !matches!(task.source, RefineSource::Participant(_)) {
+            return capture_refine_updates(target, rebased);
+        }
         let st = lock(&self.state);
         let current = task.meeting_generation == self.generation();
         target
@@ -1846,8 +1930,9 @@ impl Live {
         if task.meeting_generation != self.generation() {
             return;
         }
+        let RefineSource::Participant(pid) = &task.source else { return };
         let live_ids: HashSet<i64> =
-            st.pcm_live_segments.get(&task.pid).into_iter().flatten().map(|&(id, _, _)| id).collect();
+            st.pcm_live_segments.get(pid).into_iter().flatten().map(|&(id, _, _)| id).collect();
         for (id, text) in updates {
             if live_ids.contains(&id) {
                 st.pcm_segment_texts.insert(id, text);
@@ -1865,14 +1950,16 @@ impl Live {
         if let Some(capture) = &self.system_capture {
             capture.stop();
         }
-        if let Some(golden) = self.golden() {
-            golden.close();
-        }
-        if let Some(worker) = lock(&self.refine).take() {
-            worker.stop(std::time::Duration::from_secs(2));
-        }
         if let Some(ingest) = self.ingest() {
             ingest.stop(std::time::Duration::from_secs(2));
+        }
+        self.invalidate_pending_chunks();
+        let worker = lock(&self.refine).take();
+        if let Some(worker) = worker {
+            worker.finish(std::time::Duration::from_secs(2));
+        }
+        if let Some(golden) = self.golden() {
+            golden.close();
         }
     }
 
@@ -2001,6 +2088,17 @@ fn rebased_words(result: &RefineResult) -> Vec<(f64, String)> {
             (!text.is_empty()).then(|| (result.task.offset_base_ms + w.start as f64, text.to_owned()))
         })
         .collect()
+}
+
+/// A capture window owns its complete rows. When the refined phrase contains words
+/// in one of them, another row consisting solely of a repeated overlap can become empty.
+fn capture_refine_updates(target: &RefineTarget, words: &[(f64, String)]) -> Vec<(i64, String)> {
+    let rows: Vec<_> = target
+        .segments
+        .iter()
+        .map(|&(id, start, end)| (id, refined_text(words, start, end).unwrap_or_default()))
+        .collect();
+    if rows.iter().any(|(_, text)| !text.is_empty()) { rows } else { Vec::new() }
 }
 
 /// The words starting inside a live segment, joined; None when there are none.

@@ -143,6 +143,16 @@ pub trait LiveAsr: Send + Sync {
         pcm: &[i16],
         should_abort: Option<&dyn Fn() -> bool>,
     ) -> Result<Transcription, AsrError>;
+
+    /// Timestamped recognition for a capture track. Replay can distinguish these
+    /// optional answers from participant windows recorded by older versions.
+    fn transcribe_capture_with_timestamps(
+        &self,
+        pcm: &[i16],
+        should_abort: Option<&dyn Fn() -> bool>,
+    ) -> Result<Transcription, AsrError> {
+        self.transcribe_with_timestamps(pcm, should_abort)
+    }
 }
 
 impl LiveAsr for WavoAsr {

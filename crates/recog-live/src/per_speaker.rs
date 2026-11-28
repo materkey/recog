@@ -40,7 +40,7 @@ use crate::config::{
     PCM_BATCH_INTERVAL_MS, PCM_CHUNK_OVERLAP_MS, PCM_CHUNK_PAYLOAD_S, PCM_MAX_BATCH_SIZE, PCM_SILENCE_WATCHDOG_S,
 };
 use crate::log::Logger;
-use crate::refine::{Event, RefineTask};
+use crate::refine::{Event, RefineSource, RefineTask};
 use crate::refine_stream::{RefineStream, duration_ms};
 
 /// The default sample rate when a chunk says 0, Python's `sample_rate or 16000`.
@@ -540,7 +540,7 @@ impl PerSpeakerIngest {
         let mut state = inner.lock();
         let (pcm, offset_base_ms) = state.streams.get_mut(pid)?.take_window(forced)?;
         Some(RefineTask {
-            pid: pid.to_owned(),
+            source: RefineSource::Participant(pid.to_owned()),
             pcm_samples: pcm,
             offset_base_ms,
             submitted_at: inner.clock.wall(),

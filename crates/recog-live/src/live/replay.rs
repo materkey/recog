@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -77,7 +77,10 @@ impl LiveCapture for ReplayCapture {
 }
 
 /// Answers each ASR call from the recording by the exact input; counts misses.
+#[derive(Default)]
 pub struct ReplayAsr {
+    capture_answers: HashMap<String, Value>,
+    capture_misses: AtomicUsize,
     answers: HashMap<String, Value>,
     misses: Mutex<Vec<String>>,
     model_lock: Mutex<()>,
@@ -87,24 +90,30 @@ impl ReplayAsr {
     /// The answers of a session's `asr` events.
     #[must_use]
     pub fn from_events(events: &[Event]) -> Self {
-        let mut answers = HashMap::new();
+        let mut asr = Self::default();
         for event in events.iter().filter(|e| e.get("kind").and_then(Value::as_str) == Some("asr")) {
-            let inputs: Vec<&str> = match event.get("inputs") {
-                Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
-                _ => Vec::new(),
-            };
-            let output = event.get("output").cloned().unwrap_or(Value::Null);
-            if event.get("call").and_then(Value::as_str) == Some("transcribe_batch") {
-                if let Value::Array(texts) = output {
-                    for (key, text) in inputs.iter().zip(texts) {
-                        answers.insert((*key).to_owned(), text);
-                    }
-                }
-            } else if let Some(key) = inputs.first() {
-                answers.insert((*key).to_owned(), output);
-            }
+            asr.recorded_answer(event);
         }
-        Self { answers, misses: Mutex::new(Vec::new()), model_lock: Mutex::new(()) }
+        asr
+    }
+
+    fn recorded_answer(&mut self, event: &Event) {
+        let Some(Value::Array(inputs)) = event.get("inputs") else { return };
+        let mut keys = inputs.iter().filter_map(Value::as_str);
+        let output = event.get("output").cloned().unwrap_or(Value::Null);
+        let call = event.get("call").and_then(Value::as_str);
+        if call == Some("transcribe_batch") {
+            if let Value::Array(texts) = output {
+                self.answers.extend(keys.zip(texts).map(|(key, text)| (key.to_owned(), text)));
+            }
+        } else if let Some(key) = keys.next() {
+            let answers = if call == Some("transcribe_capture_with_timestamps") {
+                &mut self.capture_answers
+            } else {
+                &mut self.answers
+            };
+            answers.insert(key.to_owned(), output);
+        }
     }
 
     /// The calls no recorded answer matched, in order.
@@ -145,13 +154,35 @@ impl LiveAsr for ReplayAsr {
         pcm: &[i16],
         should_abort: Option<&dyn Fn() -> bool>,
     ) -> Result<Transcription, AsrError> {
+        self.timed_answer(should_abort, || self.answer(Audio::I16(pcm), "transcribe_with_timestamps"))
+    }
+
+    fn transcribe_capture_with_timestamps(
+        &self,
+        pcm: &[i16],
+        should_abort: Option<&dyn Fn() -> bool>,
+    ) -> Result<Transcription, AsrError> {
+        self.timed_answer(should_abort, || {
+            let answer = self.capture_answers.get(&audio_key(Audio::I16(pcm)));
+            if answer.is_none() {
+                self.capture_misses.fetch_add(1, Ordering::Relaxed);
+            }
+            answer
+        })
+    }
+}
+
+impl ReplayAsr {
+    fn timed_answer<'a>(
+        &self,
+        should_abort: Option<&dyn Fn() -> bool>,
+        answer: impl FnOnce() -> Option<&'a Value>,
+    ) -> Result<Transcription, AsrError> {
         let _guard = self.model_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if should_abort.is_some_and(|abort| abort()) {
             return Err(AsrError::Aborted);
         }
-        let Some(Value::Object(answer)) = self.answer(Audio::I16(pcm), "transcribe_with_timestamps") else {
-            return Ok(Transcription::default());
-        };
+        let Some(Value::Object(answer)) = answer() else { return Ok(Transcription::default()) };
         Ok(Transcription { text: text_of(answer.get("text")), words: timed_words(answer.get("words")) })
     }
 }
@@ -380,6 +411,7 @@ pub fn replay(session: &Path, out: &Path, settings: ReplaySettings) -> Result<Va
     summary.insert("start_wall", Value::Float(start));
     summary.insert("recorded_start_wall", Value::Float(recorded_start_wall));
     summary.insert("events", Value::Int(event_count as i128));
+    summary.insert("unrecorded_capture_refines", Value::Int(asr.capture_misses.load(Ordering::Relaxed) as i128));
     summary.insert("asr_misses", Value::Int(asr.misses().len() as i128));
     let summary = Value::Object(summary);
     std::fs::write(out.join("replay.json"), pyjson::dumps(&summary, Some(1))).map_err(|e| e.to_string())?;

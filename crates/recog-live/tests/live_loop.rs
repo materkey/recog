@@ -562,3 +562,120 @@ fn chunk_end_time_processing_a_mic_chunk_prints_the_line_and_stamps_hh_mm_ss() {
     // then: 1790000003 is 2026-09-21 14:13:23 UTC.
     assert!(r.stdout().ends_with("\n**Me** *[14:13:23]*: строка\n"), "{}", r.stdout());
 }
+
+#[test]
+fn overlapping_microphone_chunks_when_speech_pauses_then_the_meeting_contains_the_phrase_once() {
+    use recog_live::asr::{Transcription, Word};
+    use std::time::{Duration, Instant};
+
+    let r = mic_rig();
+    let storage = r.storage();
+    r.asr.says("Выбегает прямо зайчик.");
+    r.asr.says("Прямо в зайчика стреляет.");
+    *r.asr.refine_answer.lock().unwrap() = Transcription {
+        text: "Выбегает прямо в зайчика стреляет.".into(),
+        words: [("Выбегает", 300), ("прямо", 2600), ("в", 3000), ("зайчика", 3200), ("стреляет.", 3900)]
+            .map(|(text, start)| Word { text: text.into(), start, end: start + 200 })
+            .to_vec(),
+    };
+    recog_live::live::session::setup_per_speaker_ingest(&r.live);
+    let second = [speech(2.5), silence(0.5)].concat();
+    for (audio, start) in [(speech(3.0), T0), (second, T0 + 2.5), (silence(3.0), T0 + 5.0)] {
+        mic(&r).push(audio, start);
+        r.live.process_chunk(true).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let rows = storage.get_current_transcript().unwrap();
+        if rows.iter().all(|row| field(row, "refined") == &Value::Bool(true)) || Instant::now() >= deadline {
+            assert_eq!(
+                rows.iter().map(|row| text(row, "text")).collect::<Vec<_>>(),
+                ["Выбегает прямо", "в зайчика стреляет."]
+            );
+            assert!(rows.iter().all(|row| text(row, "speaker_id") == "local"));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.live.stop_audio();
+}
+
+fn queued_worker(r: &Rig) -> Arc<recog_live::refine::RefineWorker> {
+    use recog_live::refine::{RefineOptions, RefineWorker, new_model_lock};
+    let worker = Arc::new(RefineWorker::new(
+        new_model_lock(),
+        Arc::new(|_, _| unreachable!()),
+        Arc::new(|_| unreachable!()),
+        RefineOptions::default(),
+    ));
+    r.live.set_refine_worker(Some(worker.clone()));
+    worker
+}
+
+#[test]
+fn words_all_belong_to_the_first_mic_row_when_a_meeting_ends_then_the_overlap_only_row_is_cleared() {
+    use recog_live::asr::Word;
+    let r = mic_rig();
+    let storage = r.storage();
+    let worker = queued_worker(&r);
+    for (i, phrase) in ["В зайчика.", "Зайчик."].iter().enumerate() {
+        r.asr.says(phrase);
+        mic(&r).push(speech(3.0), T0 + i as f64 * 2.5);
+        r.live.process_chunk(true).unwrap();
+    }
+    let saved = storage.current_meeting_path().unwrap();
+    assert!(r.rows().iter().all(|row| field(row, "refinable") == &Value::Bool(true)));
+    r.live.before_meeting_switch();
+    let task = worker.take_queued().expect("last mic utterance");
+    assert_eq!(task.pcm_samples.len(), 88_000);
+    assert_eq!(task.target.as_ref().unwrap().meeting_path, saved);
+    let words = vec![
+        Word { text: "В".into(), start: 2500, end: 2620 },
+        Word { text: "зайчика.".into(), start: 2780, end: 3200 },
+    ];
+    r.live.apply_refine(&recog_live::refine::RefineResult { task, text: "В зайчика.".into(), words }).unwrap();
+    assert_eq!(r.rows().iter().map(|row| text(row, "text")).collect::<Vec<_>>(), ["В зайчика.", ""]);
+    assert!(r.rows().iter().all(|row| field(row, "refined") == &Value::Bool(true)));
+}
+
+#[test]
+fn short_microphone_turn_when_the_process_stops_then_its_last_row_is_refined() {
+    use recog_live::asr::{Transcription, Word};
+    let r = mic_rig();
+    let storage = r.storage();
+    let meeting = storage.current_meeting_path().unwrap();
+    r.asr.says("черновик");
+    *r.asr.refine_answer.lock().unwrap() = Transcription {
+        text: "Фраза.".into(),
+        words: vec![Word { text: "Фраза.".into(), start: 100, end: 480 }],
+    };
+    recog_live::live::session::setup_per_speaker_ingest(&r.live);
+    mic(&r).push(speech(3.0), T0);
+    r.live.process_chunk(true).unwrap();
+    recog_live::live::session::teardown(&r.live, None);
+    let stored = std::fs::read_to_string(meeting.join("transcript.jsonl")).unwrap();
+    assert!(stored.contains("Фраза."), "{stored}");
+}
+
+#[test]
+fn unavailable_model_then_muted_microphone_when_refining_then_retry_audio_occurs_once_and_muted_audio_is_zero() {
+    let r = mic_rig();
+    r.storage();
+    let worker = queued_worker(&r);
+    let conference = r.conference();
+    r.asr.fails(AsrError::TemporarilyUnavailable);
+    r.asr.says("слово");
+    mic(&r).push(speech(3.0), T0);
+    r.live.process_chunk(true).unwrap();
+    r.live.process_chunk(true).unwrap();
+    conference.local_muted.store(true, Ordering::SeqCst);
+    for start in [T0 + 2.5, T0 + 5.0] {
+        mic(&r).push(speech(3.0), start);
+        r.live.process_chunk(true).unwrap();
+    }
+    let task = worker.take_queued().unwrap();
+    assert_eq!(task.pcm_samples.len(), 8 * 16000);
+    assert!(task.pcm_samples[..48000].iter().all(|&s| s != 0));
+    assert!(task.pcm_samples[48000..].iter().all(|&s| s == 0));
+    assert_eq!(task.target.as_ref().unwrap().segments, [(1, 0.0, 3000.0)]);
+}

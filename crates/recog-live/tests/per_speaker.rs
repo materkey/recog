@@ -473,7 +473,7 @@ fn five_seconds_then_a_turn_gap_when_asking_for_a_candidate_then_the_whole_windo
     }
     advance_silence_past_turn_gap(&ingest, &clock);
     let task = ingest.get_refine_candidate("p1").unwrap();
-    assert_eq!(task.pid, "p1");
+    assert_eq!(task.source, recog_live::refine::RefineSource::Participant("p1".into()));
     assert_eq!(task.pcm_samples.len(), 5 * SR as usize);
     assert_eq!(task.offset_base_ms, 0.0);
     assert_eq!(task.submitted_at, now(&clock).unwrap());

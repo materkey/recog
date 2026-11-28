@@ -4,6 +4,7 @@
 //! ([`devices`]) and the golden replay ([`replay`]).
 
 pub mod build;
+mod capture_refine;
 pub mod devices;
 pub mod parts;
 pub mod replay;

@@ -54,11 +54,17 @@ pub fn new_model_lock() -> ModelLock {
     Arc::new(ReentrantMutex::new(()))
 }
 
-/// Trailing PCM window submitted to the refine worker for one pid.
+/// Capture tracks have separate clocks from conference participants, regardless of their IDs.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RefineSource {
+    Participant(String),
+    Microphone,
+}
+
+/// Trailing PCM window submitted to the refine worker for one source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefineTask {
-    /// Participant id (the extension's stable per-speaker key).
-    pub pid: String,
+    pub source: RefineSource,
     /// Int16 mono PCM at the ASR sample rate.
     pub pcm_samples: Vec<i16>,
     /// Per-pid audio-clock offset of `pcm_samples[0]` (ms), to rebase word times.
@@ -121,7 +127,8 @@ impl AbortMode {
 }
 
 /// `transcribe_fn(pcm, should_abort=...)`: `should_abort` is `Some` in cooperative mode.
-pub type TranscribeFn = Arc<dyn Fn(&[i16], Option<&dyn Fn() -> bool>) -> Result<Transcription, AsrError> + Send + Sync>;
+pub type TranscribeFn =
+    Arc<dyn Fn(&RefineTask, Option<&dyn Fn() -> bool>) -> Result<Transcription, AsrError> + Send + Sync>;
 /// `apply_fn(result)`, called outside the model lock; an `Err` is logged.
 pub type ApplyFn = Arc<dyn Fn(&RefineResult) -> Result<(), String> + Send + Sync>;
 
@@ -311,6 +318,17 @@ impl RefineWorker {
         self.thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|(_, f)| !f.is_set())
     }
 
+    /// At shutdown give the already addressed tail windows a bounded chance to finish.
+    pub fn finish(&self, timeout: Duration) {
+        let finished = self.thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, f)| f.clone());
+        if let Some(finished) = finished {
+            self.inner.lock_queue().items.push_back(None);
+            self.inner.queue_cond.notify_all();
+            finished.wait(timeout);
+        }
+        self.stop(Duration::ZERO);
+    }
+
     /// Signals the worker to exit, waits up to `timeout` for it, and drains the queue.
     pub fn stop(&self, timeout: Duration) {
         self.inner.stopped.set();
@@ -453,9 +471,9 @@ impl Inner {
         }
         let result = if cooperative {
             let should_abort = || self.live_pending.load(Ordering::SeqCst) || !self.active();
-            (self.transcribe_fn)(&task.pcm_samples, Some(&should_abort))
+            (self.transcribe_fn)(task, Some(&should_abort))
         } else {
-            (self.transcribe_fn)(&task.pcm_samples, None)
+            (self.transcribe_fn)(task, None)
         };
         result.map(Outcome::Done)
     }

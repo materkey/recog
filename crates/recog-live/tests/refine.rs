@@ -14,7 +14,7 @@ use recog_live::refine::{
 
 fn task(pid: &str) -> RefineTask {
     RefineTask {
-        pid: pid.into(),
+        source: recog_live::refine::RefineSource::Participant(pid.into()),
         pcm_samples: vec![0; 16],
         offset_base_ms: 0.0,
         submitted_at: 1.7e9,
@@ -62,7 +62,7 @@ impl Flag {
 #[test]
 fn every_field_given_when_constructing_a_task_then_they_are_kept() {
     let task = RefineTask { offset_base_ms: 1234.5, pcm_samples: vec![0; 16000], ..task("p1") };
-    assert_eq!(task.pid, "p1");
+    assert_eq!(task.source, recog_live::refine::RefineSource::Participant("p1".into()));
     assert_eq!(task.pcm_samples.len(), 16000);
     assert_eq!(task.offset_base_ms, 1234.5);
 }
@@ -109,7 +109,7 @@ fn submitted_task_when_the_worker_runs_then_transcribe_comes_before_apply() {
             Ok(Transcription { text: "hello".into(), words: vec![Word { text: "hello".into(), start: 0, end: 100 }] })
         }),
         Arc::new(move |r: &RefineResult| {
-            e2.lock().unwrap().push(format!("apply {} {}", r.text, r.task.pid));
+            e2.lock().unwrap().push(format!("apply {} {:?}", r.text, r.task.source));
             d.set();
             Ok(())
         }),
@@ -119,7 +119,7 @@ fn submitted_task_when_the_worker_runs_then_transcribe_comes_before_apply() {
     w.submit(task("p1"));
     assert!(done.wait(Duration::from_secs(2)), "apply_fn was not invoked");
     w.stop(Duration::from_secs(1));
-    assert_eq!(*events.lock().unwrap(), vec!["transcribe", "apply hello p1"]);
+    assert_eq!(*events.lock().unwrap(), vec!["transcribe", "apply hello Participant(\"p1\")"]);
 }
 
 fn counting() -> (TranscribeFn, Arc<Mutex<usize>>) {
@@ -419,7 +419,9 @@ fn failing_transcribe_and_apply_when_the_worker_runs_then_both_are_logged_and_it
     let d = done.clone();
     let w = RefineWorker::new(
         new_model_lock(),
-        Arc::new(|pcm, _| if pcm.len() == 1 { Err(AsrError::Failed("boom".into())) } else { Ok(result("ok")) }),
+        Arc::new(
+            |task, _| if task.pcm_samples.len() == 1 { Err(AsrError::Failed("boom".into())) } else { Ok(result("ok")) },
+        ),
         Arc::new(move |_| {
             d.set();
             Err("disk full".into())

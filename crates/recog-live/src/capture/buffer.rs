@@ -21,6 +21,9 @@ use recog_core::install_config::InstallConfig;
 use crate::clock::SharedClock;
 use crate::config::CAPTURE_RESYNC_MAX_S;
 
+/// Audio retained from each capture chunk for the next live decode.
+pub const CAPTURE_OVERLAP_S: f64 = 0.5;
+
 /// `int(seconds * sample_rate)`: truncation toward zero, as Python's `int()`.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
@@ -76,7 +79,7 @@ impl BufferedAudioCapture {
             name: name.to_owned(),
             running: AtomicBool::new(false),
             clock,
-            overlap_samples: samples_for(0.5, sample_rate),
+            overlap_samples: samples_for(CAPTURE_OVERLAP_S, sample_rate),
             max_buffered_samples: samples_for(max_buffer_s, sample_rate),
             resync_max_samples: samples_for(CAPTURE_RESYNC_MAX_S, sample_rate),
             state: Mutex::new(State::default()),

@@ -262,26 +262,23 @@ fn wire_bridge(
 
 /// `_setup_per_speaker_ingest` and `_setup_refine_worker`.
 pub fn setup_per_speaker_ingest(live: &Arc<Live>) {
-    if !(live.use_pcm_transport() && live.use_ktalk() && live.conference().is_some()) {
-        return;
-    }
     let weak = Arc::downgrade(live);
-    let generation: GenerationGetter = {
-        let weak = weak.clone();
-        Arc::new(move || weak.upgrade().map_or(0, |live| live.generation()))
-    };
-    let ingest = start_ingest(live, &weak, generation);
     let worker = start_refine_worker(live, &weak);
     if !live.is_recording_active() {
         worker.pause();
     }
     worker.start();
-    ingest.set_refine_submit_callback(Some(Arc::new(move |task| {
-        if let Some(live) = weak.upgrade() {
-            live.submit_refine(task);
-        }
-        Ok(())
-    })));
+    if live.use_pcm_transport() && live.use_ktalk() && live.conference().is_some() {
+        let generation_weak = weak.clone();
+        let generation = Arc::new(move || generation_weak.upgrade().map_or(0, |live| live.generation()));
+        let ingest = start_ingest(live, &weak, generation);
+        ingest.set_refine_submit_callback(Some(Arc::new(move |task| {
+            if let Some(live) = weak.upgrade() {
+                live.submit_refine(task);
+            }
+            Ok(())
+        })));
+    }
     live.println("RefineWorker started");
 }
 
@@ -323,9 +320,11 @@ fn start_ingest(live: &Arc<Live>, weak: &Weak<Live>, generation: GenerationGette
 fn start_refine_worker(live: &Arc<Live>, weak: &Weak<Live>) -> Arc<RefineWorker> {
     let transcribe = {
         let weak = weak.clone();
-        Arc::new(move |pcm: &[i16], should_abort: Option<&dyn Fn() -> bool>| match weak.upgrade() {
-            Some(live) => live.refine_transcribe(pcm, should_abort),
-            None => Err(crate::asr::AsrError::Aborted),
+        Arc::new(move |task: &crate::refine::RefineTask, should_abort: Option<&dyn Fn() -> bool>| {
+            match weak.upgrade() {
+                Some(live) => live.refine_transcribe(task, should_abort),
+                None => Err(crate::asr::AsrError::Aborted),
+            }
         })
     };
     let apply = {

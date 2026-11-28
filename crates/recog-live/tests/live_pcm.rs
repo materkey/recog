@@ -489,7 +489,7 @@ fn live_asr_running_transcribing_directly_holds_refine_back_until_it_returns() {
 
 fn task(r: &Rig, pid: &str, base: f64) -> RefineTask {
     RefineTask {
-        pid: pid.into(),
+        source: recog_live::refine::RefineSource::Participant(pid.into()),
         pcm_samples: loud(16_000),
         offset_base_ms: base,
         submitted_at: T0,
@@ -512,7 +512,7 @@ fn a_window_without_live_segments_submitting_skips_it_and_one_with_reaches_the_w
     // then
     let queued = worker.queued_tasks();
     assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].pid, "a");
+    assert_eq!(queued[0].source, recog_live::refine::RefineSource::Participant("a".into()));
     assert!((queued[0].offset_base_ms - 0.0).abs() < 1e-9);
 }
 
