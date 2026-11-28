@@ -106,7 +106,7 @@ fn ktalk_only_a_join_records_and_a_leave_discards_the_buffers_and_closes_the_fil
     k.r.live.process_chunk(true).unwrap();
     assert!(std::fs::metadata(meeting.join("audio_mic.wav")).unwrap().len() > 44);
     let mut state = k.r.live.source_state(false).unwrap();
-    state.pending_chunk = Some((speech(3.0), T0, k.r.live.generation()));
+    state.pending_chunk = Some((speech(3.0), T0, k.r.live.generation(), 0));
     k.r.live.set_source_state(false, state);
     // when
     k.send(r#"{"type": "meeting_leave"}"#);

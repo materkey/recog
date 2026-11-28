@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use crate::capture::buffer::CAPTURE_OVERLAP_S;
 use crate::config::{PCM_REFINE_MONOLOG_CAP_S, SAMPLE_RATE, VAD_RMS_THRESHOLD};
 use crate::live::text::rms_f32;
-use crate::refine::{RefineSource, RefineTarget, RefineTask};
+use crate::refine::{CaptureTrack, RefineSource, RefineTarget, RefineTask};
 use crate::refine_stream::{RefineStream, duration_ms};
 
 pub(super) struct CaptureRefine {
@@ -47,7 +47,7 @@ impl CaptureRefine {
         }
     }
 
-    pub(super) fn take(&mut self, source: RefineSource, generation: i64, now: f64, forced: bool) -> Option<RefineTask> {
+    pub(super) fn take(&mut self, track: CaptureTrack, generation: i64, now: f64, forced: bool) -> Option<RefineTask> {
         // Brief gaps inside a turn still occupy the window: keep its first row in
         // the ring even when 15 seconds of voiced frames span more than 20 seconds.
         let long_turn = self
@@ -63,7 +63,7 @@ impl CaptureRefine {
             return None;
         }
         Some(RefineTask {
-            source,
+            source: RefineSource::Capture(track),
             pcm_samples,
             offset_base_ms,
             meeting_generation: generation,

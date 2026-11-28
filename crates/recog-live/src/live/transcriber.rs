@@ -36,7 +36,7 @@ use crate::live::text::{deduplicate, last_words, pcm_is_silent, rms_f32};
 use crate::live::{SILENCE_CHECK_INTERVAL_S, SYSTEM_AUDIO_SPEAKER};
 use crate::log::Logger;
 use crate::per_speaker::{BatchedChunk, PerSpeakerIngest};
-use crate::refine::{RefineResult, RefineSource, RefineTarget, RefineTask, RefineWorker};
+use crate::refine::{CaptureTrack, RefineResult, RefineSource, RefineTarget, RefineTask, RefineWorker};
 
 /// Where stdout text goes: `sys.stdout.write(text)`, no newline added.
 pub type Out = Arc<dyn Fn(&str) + Send + Sync>;
@@ -112,8 +112,8 @@ pub struct SourceState {
     pub audio_offset: i64,
     /// The capture time of the end of the chunk that gave the last segment.
     pub last_words_capture_end: f64,
-    /// A chunk ASR could not serve: (samples, capture time, generation).
-    pub pending_chunk: Option<(Vec<f32>, f64, i64)>,
+    /// A chunk ASR could not serve: (samples, capture time, generation, source epoch).
+    pub pending_chunk: Option<(Vec<f32>, f64, i64, u64)>,
 }
 
 impl SourceState {
@@ -158,7 +158,7 @@ struct State {
     recent_system_segments: VecDeque<RecentSegment>,
     mic: Option<SourceState>,
     sys: Option<SourceState>,
-    mic_refine: Option<CaptureRefine>,
+    capture_refines: HashMap<CaptureTrack, CaptureRefine>,
     pcm_prev_words: HashMap<String, Vec<String>>,
     pcm_pid_state: HashMap<String, PidState>,
     /// pid → (segment_id, pid_audio_ms_start, pid_audio_ms_end), oldest first.
@@ -598,7 +598,7 @@ impl Live {
             RefineSource::Participant(_) => {
                 ("transcribe_with_timestamps", self.asr.transcribe_with_timestamps(pcm, should_abort)?)
             }
-            RefineSource::Microphone => {
+            RefineSource::Capture(_) => {
                 ("transcribe_capture_with_timestamps", self.asr.transcribe_capture_with_timestamps(pcm, should_abort)?)
             }
         };
@@ -852,9 +852,7 @@ impl Live {
         self.submit_unrefined_speech();
         {
             let mut st = lock(&self.state);
-            if let Some(mut capture) = st.mic_refine.take() {
-                self.offer_capture_window(&mut capture, RefineSource::Microphone, true);
-            }
+            self.flush_capture_windows(&mut st);
             self.generation.fetch_add(1, Ordering::SeqCst);
             st.recent_system_segments.clear();
             if st.mic.is_some() {
@@ -995,7 +993,7 @@ impl Live {
         };
         let timestamp = self.hms(self.env.clock.wall());
         self.push_line(format!("\n*{msg}* *[{timestamp}]*\n"));
-        let _st = lock(&self.state);
+        let mut st = lock(&self.state);
         if self.generation() != marker_gen {
             return Ok(());
         }
@@ -1004,6 +1002,7 @@ impl Live {
                 worker.pause();
             } else {
                 worker.resume();
+                self.flush_capture_windows(&mut st);
             }
         }
         if let Some(storage) = self.storage() {
@@ -1157,7 +1156,7 @@ impl Live {
     /// Store the row and advance its source window under the same generation lock.
     fn capture_segment(
         &self,
-        source: RefineSource,
+        track: CaptureTrack,
         audio: Option<&NextChunk>,
         muted: bool,
         mut row: Option<NewSegment>,
@@ -1179,32 +1178,38 @@ impl Live {
         if let Some(next) = audio.filter(|_| enabled)
             && let Some(meeting) = storage.current_meeting_path()
         {
-            self.advance_capture(&mut st.mic_refine, source, meeting, next, muted, id);
+            self.advance_capture(&mut st.capture_refines, track, meeting, next, muted, id);
         }
         Ok(id.unwrap_or(0))
     }
 
     fn advance_capture(
         &self,
-        slot: &mut Option<CaptureRefine>,
-        source: RefineSource,
+        streams: &mut HashMap<CaptureTrack, CaptureRefine>,
+        track: CaptureTrack,
         meeting: PathBuf,
         next: &NextChunk,
         muted: bool,
         id: Option<i64>,
     ) {
-        if slot.as_ref().is_some_and(|s| !s.continues(&meeting, next.epoch))
-            && let Some(mut previous) = slot.take()
+        if streams.get(&track).is_some_and(|s| !s.continues(&meeting, next.epoch))
+            && let Some(mut previous) = streams.remove(&track)
         {
-            self.offer_capture_window(&mut previous, source.clone(), true);
+            self.offer_capture_window(&mut previous, track, true);
         }
-        let stream = slot.get_or_insert_with(|| CaptureRefine::new(meeting, next.epoch));
+        let stream = streams.entry(track).or_insert_with(|| CaptureRefine::new(meeting, next.epoch));
         stream.append(&next.chunk, muted, id);
-        self.offer_capture_window(stream, source, false);
+        self.offer_capture_window(stream, track, false);
     }
 
-    fn offer_capture_window(&self, stream: &mut CaptureRefine, source: RefineSource, forced: bool) {
-        if let Some(task) = stream.take(source, self.generation(), self.env.clock.wall(), forced)
+    fn flush_capture_windows(&self, st: &mut State) {
+        for (track, mut stream) in st.capture_refines.drain() {
+            self.offer_capture_window(&mut stream, track, true);
+        }
+    }
+
+    fn offer_capture_window(&self, stream: &mut CaptureRefine, track: CaptureTrack, forced: bool) {
+        if let Some(task) = stream.take(track, self.generation(), self.env.clock.wall(), forced)
             && let Some(worker) = self.refine_worker()
         {
             worker.submit(task);
@@ -1256,7 +1261,7 @@ impl Live {
             captured_at: Some(chunk_time),
             refinable: false,
         };
-        let segment_id = self.capture_segment(RefineSource::Microphone, audio, false, Some(segment), chunk_gen)?;
+        let segment_id = self.capture_segment(CaptureTrack::Microphone, audio, false, Some(segment), chunk_gen)?;
         if let Some(conference) = self.conference() {
             conference.send_transcript(&TranscriptLine {
                 speaker: name,
@@ -1288,6 +1293,21 @@ impl Live {
         chunk_gen: i64,
         fallback_mixed: bool,
     ) -> Result<(), String> {
+        self.ktalk_chunk(text, timestamp, chunk_start_time, chunk_end_time, chunk_time, chunk_gen, fallback_mixed, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ktalk_chunk(
+        &self,
+        text: &str,
+        timestamp: &str,
+        chunk_start_time: f64,
+        chunk_end_time: f64,
+        chunk_time: f64,
+        chunk_gen: i64,
+        fallback_mixed: bool,
+        audio: Option<&NextChunk>,
+    ) -> Result<(), String> {
         let conference = self.conference();
         let ktalk_speaker = self.ktalk_speaker(conference.as_ref(), chunk_start_time, chunk_end_time);
         let attribution = self.attribute_system_chunk(conference.as_ref(), ktalk_speaker, chunk_time);
@@ -1297,26 +1317,20 @@ impl Live {
         let Some(conference) = conference else { return Ok(()) };
         let (uncertain, uncertain_reason) =
             uncertainty(attribution.no_speaker_yet, attribution.sole_unmuted_fallback, conference.are_all_mics_muted());
-        let mut meeting_seg_id = 0;
         let storage = self.storage();
-        if let Some(storage) = &storage
-            && self.generation() == chunk_gen
-        {
-            meeting_seg_id = storage
-                .append_segment(&NewSegment {
-                    speaker: speaker.clone(),
-                    speaker_id: speaker.clone(),
-                    text: text.to_owned(),
-                    is_local: false,
-                    is_continuation,
-                    uncertain,
-                    uncertain_reason: persisted_reason(fallback_mixed, uncertain_reason),
-                    audio_offset_ms: audio_offset,
-                    captured_at: Some(chunk_time),
-                    refinable: false,
-                })
-                .map_err(storage_error)?;
-        }
+        let row = NewSegment {
+            speaker: speaker.clone(),
+            speaker_id: speaker.clone(),
+            text: text.to_owned(),
+            is_local: false,
+            is_continuation,
+            uncertain,
+            uncertain_reason: persisted_reason(fallback_mixed, uncertain_reason),
+            audio_offset_ms: audio_offset,
+            captured_at: Some(chunk_time),
+            refinable: false,
+        };
+        let meeting_seg_id = self.capture_segment(CaptureTrack::System, audio, false, Some(row), chunk_gen)?;
         conference.send_transcript(&TranscriptLine {
             speaker: speaker.clone(),
             text: text.to_owned(),
@@ -1457,6 +1471,17 @@ impl Live {
         chunk_time: f64,
         chunk_gen: i64,
     ) -> Result<(), String> {
+        self.unattributed_chunk(text, timestamp, chunk_time, chunk_gen, None)
+    }
+
+    fn unattributed_chunk(
+        &self,
+        text: &str,
+        timestamp: &str,
+        chunk_time: f64,
+        chunk_gen: i64,
+        audio: Option<&NextChunk>,
+    ) -> Result<(), String> {
         let (is_continuation, audio_offset) = {
             let mut st = lock(&self.state);
             let s = st.source(false);
@@ -1473,24 +1498,19 @@ impl Live {
             (continuation, s.audio_offset)
         };
         self.push_line(format!("\n**speaker** *[{timestamp}]*: {text}\n"));
-        if let Some(storage) = self.storage()
-            && self.generation() == chunk_gen
-        {
-            storage
-                .append_segment(&NewSegment {
-                    speaker: "speaker".into(),
-                    speaker_id: "speaker".into(),
-                    text: text.to_owned(),
-                    is_local: false,
-                    is_continuation,
-                    uncertain: true,
-                    uncertain_reason: "no_conference_identity".into(),
-                    audio_offset_ms: audio_offset,
-                    captured_at: Some(chunk_time),
-                    refinable: false,
-                })
-                .map_err(storage_error)?;
-        }
+        let row = NewSegment {
+            speaker: "speaker".into(),
+            speaker_id: "speaker".into(),
+            text: text.to_owned(),
+            is_local: false,
+            is_continuation,
+            uncertain: true,
+            uncertain_reason: "no_conference_identity".into(),
+            audio_offset_ms: audio_offset,
+            captured_at: Some(chunk_time),
+            refinable: false,
+        };
+        self.capture_segment(CaptureTrack::System, audio, false, Some(row), chunk_gen)?;
         Ok(())
     }
 
@@ -1515,28 +1535,42 @@ impl Live {
         if !self.write_chunk_audio(is_mic, next, rms, ingest.as_ref(), chunk_gen)? {
             return Ok(());
         }
-        let Some(fallback_mixed) = self.pcm_transport_gate(is_mic, ingest.as_ref())? else { return Ok(()) };
-        self.recognize_capture(is_mic, next, chunk_gen, rms, fallback_mixed)
+        let gate = self.pcm_transport_gate(is_mic, ingest.as_ref())?;
+        let Some(route) = self.chunk_route(is_mic, gate, chunk_gen) else { return Ok(()) };
+        self.recognize_capture(route, next, chunk_gen, rms)
     }
 
-    fn recognize_capture(
-        &self,
-        is_mic: bool,
-        next: &NextChunk,
-        chunk_gen: i64,
-        rms: f64,
-        fallback_mixed: bool,
-    ) -> Result<(), String> {
+    fn chunk_route(&self, is_mic: bool, mixed: Option<bool>, generation: i64) -> Option<ChunkRoute> {
+        if is_mic {
+            return Some(ChunkRoute::Capture(CaptureTrack::Microphone));
+        }
+        if mixed == Some(false) && !self.conference().is_some_and(|c| c.is_conference_active()) {
+            return Some(ChunkRoute::Capture(CaptureTrack::System));
+        }
+        let mut st = lock(&self.state);
+        if self.generation() == generation
+            && let Some(mut previous) = st.capture_refines.remove(&CaptureTrack::System)
+        {
+            self.offer_capture_window(&mut previous, CaptureTrack::System, true);
+        }
+        mixed.map(ChunkRoute::ConferenceMix)
+    }
+
+    fn recognize_capture(&self, route: ChunkRoute, next: &NextChunk, chunk_gen: i64, rms: f64) -> Result<(), String> {
+        let is_mic = route == ChunkRoute::Capture(CaptureTrack::Microphone);
         let muted = is_mic && self.conference().is_some_and(|c| c.is_local_mic_muted());
+        if !self.is_current_recording(chunk_gen) {
+            return Ok(());
+        }
         let text = if muted || rms < VAD_RMS_THRESHOLD { Ok(None) } else { self.chunk_text(is_mic, next, chunk_gen) };
         let Ok(text) = text else {
             self.hold_for_retry(is_mic, next, chunk_gen);
             return Ok(());
         };
         if let Some(text) = text {
-            self.handle_chunk_text(is_mic, &text, next, chunk_gen, fallback_mixed)?;
-        } else if is_mic {
-            self.capture_segment(RefineSource::Microphone, Some(next), muted, None, chunk_gen)?;
+            self.handle_chunk_text(route, &text, next, chunk_gen)?;
+        } else if let ChunkRoute::Capture(track) = route {
+            self.capture_segment(track, Some(next), muted, None, chunk_gen)?;
         }
         Ok(())
     }
@@ -1548,9 +1582,9 @@ impl Live {
     /// The chunk ASR could not serve before (of this recording), else the capture's
     /// next one of at least 1000 samples, which the golden recorder records.
     fn next_chunk(&self, capture: &Arc<dyn LiveCapture>, is_mic: bool, chunk_gen: i64) -> Option<NextChunk> {
-        let retry = lock(&self.state).source(is_mic).pending_chunk.take().filter(|(_, _, g)| *g == chunk_gen);
-        if let Some((chunk, start_ts, _)) = retry {
-            return Some(NextChunk { chunk, start_ts, epoch: lock(&self.wav).system_source_epoch, is_retry: true });
+        let retry = lock(&self.state).source(is_mic).pending_chunk.take().filter(|(_, _, g, _)| *g == chunk_gen);
+        if let Some((chunk, start_ts, _, epoch)) = retry {
+            return Some(NextChunk { chunk, start_ts, epoch, is_retry: true });
         }
         let (chunk, start_ts) = capture.get_chunk(self.opts.chunk_duration)?;
         if chunk.len() < 1000 {
@@ -1634,7 +1668,7 @@ impl Live {
     fn hold_for_retry(&self, is_mic: bool, next: &NextChunk, chunk_gen: i64) {
         let mut st = lock(&self.state);
         if self.is_current_recording(chunk_gen) {
-            st.source(is_mic).pending_chunk = Some((next.chunk.clone(), next.start_ts, chunk_gen));
+            st.source(is_mic).pending_chunk = Some((next.chunk.clone(), next.start_ts, chunk_gen, next.epoch));
         }
     }
 
@@ -1650,14 +1684,8 @@ impl Live {
     }
 
     /// A chunk's text through the silence split to its source's handler.
-    fn handle_chunk_text(
-        &self,
-        is_mic: bool,
-        text: &str,
-        next: &NextChunk,
-        chunk_gen: i64,
-        fallback_mixed: bool,
-    ) -> Result<(), String> {
+    fn handle_chunk_text(&self, route: ChunkRoute, text: &str, next: &NextChunk, chunk_gen: i64) -> Result<(), String> {
+        let is_mic = route == ChunkRoute::Capture(CaptureTrack::Microphone);
         let chunk_start_time = next.start_ts;
         let chunk_end_time = next.start_ts + self.opts.chunk_duration;
         let current_time = chunk_end_time;
@@ -1669,18 +1697,22 @@ impl Live {
         }
         if is_mic {
             self.mic_chunk(text, &timestamp, chunk_time, chunk_gen, Some(next))
-        } else if self.use_ktalk() {
-            self.handle_ktalk_chunk(
-                text,
-                &timestamp,
-                chunk_start_time,
-                chunk_end_time,
-                chunk_time,
-                chunk_gen,
-                fallback_mixed,
-            )
         } else {
-            self.handle_unattributed_chunk(text, &timestamp, chunk_time, chunk_gen)
+            let audio = matches!(route, ChunkRoute::Capture(_)).then_some(next);
+            if self.use_ktalk() && self.conference().is_some() {
+                self.ktalk_chunk(
+                    text,
+                    &timestamp,
+                    chunk_start_time,
+                    chunk_end_time,
+                    chunk_time,
+                    chunk_gen,
+                    route == ChunkRoute::ConferenceMix(true),
+                    audio,
+                )
+            } else {
+                self.unattributed_chunk(text, &timestamp, chunk_time, chunk_gen, audio)
+            }
         }
     }
 
@@ -2145,11 +2177,17 @@ fn persisted_reason(fallback_mixed: bool, uncertain_reason: &str) -> String {
     if uncertain_reason.is_empty() { "fallback_mixed".to_owned() } else { format!("fallback_mixed/{uncertain_reason}") }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChunkRoute {
+    Capture(CaptureTrack),
+    ConferenceMix(bool),
+}
+
 /// A chunk on its way through `_process_chunk`.
 struct NextChunk {
     chunk: Vec<f32>,
     start_ts: f64,
-    /// The capture's source epoch (the WAV's, for a retry).
+    /// The epoch in which the capture returned this chunk, kept across a retry.
     epoch: u64,
     /// The chunk ASR could not serve before: already in the WAV.
     is_retry: bool,

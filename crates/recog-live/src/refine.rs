@@ -58,7 +58,13 @@ pub fn new_model_lock() -> ModelLock {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RefineSource {
     Participant(String),
+    Capture(CaptureTrack),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CaptureTrack {
     Microphone,
+    System,
 }
 
 /// Trailing PCM window submitted to the refine worker for one source.

@@ -11,7 +11,8 @@ reasoning.
 
 ### Changed
 
-- Microphone transcripts now show a preliminary line for each short chunk.
+- Microphone transcripts and system audio recorded outside a conference now
+  show a preliminary line for each short chunk.
   After a pause, Recog recognizes the whole turn and corrects the lines together,
   including words repeated where chunks overlap. Run `cargo setup` after `git pull`.
 

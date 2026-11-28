@@ -47,7 +47,7 @@ fn asr_lost_between_gate_and_call_processing_keeps_the_chunk_in_the_retry_slot()
     // when
     r.live.process_chunk(true).unwrap();
     // then
-    let (chunk, ts, generation) = r.live.source_state(true).unwrap().pending_chunk.unwrap();
+    let (chunk, ts, generation, _) = r.live.source_state(true).unwrap().pending_chunk.unwrap();
     assert_eq!(chunk.len(), 48_000);
     assert!((ts - 1000.0).abs() < 1e-9);
     assert_eq!(generation, r.live.generation());
@@ -84,11 +84,11 @@ fn a_held_chunk_of_an_old_meeting_processing_drops_it_and_reads_the_buffer() {
     // given
     let r = mic_rig();
     let mut state = r.live.source_state(true).unwrap();
-    state.pending_chunk = Some((speech(3.0), 1000.0, r.live.generation()));
+    state.pending_chunk = Some((speech(3.0), 1000.0, r.live.generation(), 0));
     r.live.set_source_state(true, state);
     r.live.invalidate_pending_chunks();
     let mut state = r.live.source_state(true).unwrap();
-    state.pending_chunk = Some((speech(3.0), 1000.0, r.live.generation() - 1));
+    state.pending_chunk = Some((speech(3.0), 1000.0, r.live.generation() - 1, 0));
     r.live.set_source_state(true, state);
     // when
     r.live.process_chunk(true).unwrap();
@@ -678,4 +678,77 @@ fn unavailable_model_then_muted_microphone_when_refining_then_retry_audio_occurs
     assert!(task.pcm_samples[..48000].iter().all(|&s| s != 0));
     assert!(task.pcm_samples[48000..].iter().all(|&s| s == 0));
     assert_eq!(task.target.as_ref().unwrap().segments, [(1, 0.0, 3000.0)]);
+}
+
+#[test]
+fn system_capture_outside_a_call_when_a_turn_ends_then_both_system_paths_refine_their_own_rows() {
+    for use_ktalk in [false, true] {
+        let r =
+            rig(RigOptions { options: LiveOptions { use_ktalk, ..LiveOptions::default() }, ..RigOptions::default() });
+        r.storage();
+        let _conference = use_ktalk.then(|| r.conference());
+        let worker = queued_worker(&r);
+        r.asr.says("с микрофона");
+        mic(&r).push(speech(3.0), T0);
+        r.live.process_chunk(true).unwrap();
+        r.asr.says("с выхода");
+        system(&r).push(speech(3.0), T0);
+        r.live.process_chunk(false).unwrap();
+        for start in [T0 + 2.5, T0 + 5.0] {
+            system(&r).push(silence(3.0), start);
+            r.live.process_chunk(false).unwrap();
+        }
+        let queued = worker.take_queued().expect("system window after the pause");
+        assert_eq!(queued.target.as_ref().unwrap().segments, [(2, 0.0, 3000.0)]);
+        assert_eq!(field(&r.rows()[1], "refinable"), &Value::Bool(true));
+        let previous_speaker = text(&r.rows()[1], "speaker");
+        r.live
+            .apply_refine(&recog_live::refine::RefineResult {
+                task: queued,
+                text: "С выхода.".into(),
+                words: vec![recog_live::asr::Word { text: "С выхода.".into(), start: 0, end: 1000 }],
+            })
+            .unwrap();
+        assert_eq!(text(&r.rows()[0], "text"), "с микрофона");
+        assert_eq!(text(&r.rows()[1], "text"), "С выхода.");
+        assert_eq!(text(&r.rows()[1], "speaker"), previous_speaker);
+    }
+}
+
+#[test]
+fn mixed_audio_in_an_active_conference_when_speech_stops_then_the_row_stays_final() {
+    let r =
+        rig(RigOptions { options: LiveOptions { use_ktalk: true, ..LiveOptions::default() }, ..RigOptions::default() });
+    r.storage();
+    let c = r.conference();
+    c.active.store(true, Ordering::SeqCst);
+    let worker = queued_worker(&r);
+    r.asr.says("разговор");
+    system(&r).push(speech(3.0), T0);
+    r.live.process_chunk(false).unwrap();
+    r.live.before_meeting_switch();
+    assert_eq!(field(&r.rows()[0], "refinable"), &Value::Null);
+    assert!(worker.take_queued().is_none());
+}
+
+#[test]
+fn output_switch_and_a_retry_without_wav_when_refined_then_each_device_keeps_its_whole_first_chunk() {
+    let r = rig(RigOptions::default());
+    r.storage();
+    let worker = queued_worker(&r);
+    r.asr.says("старый выход");
+    system(&r).push(vec![0.25; 48000], T0);
+    r.live.process_chunk(false).unwrap();
+    system(&r).epoch.store(1, Ordering::SeqCst);
+    system(&r).push(vec![0.5; 48000], T0 + 3.0);
+    r.asr.fails(AsrError::TemporarilyUnavailable);
+    r.live.process_chunk(false).unwrap();
+    r.asr.says("новый выход");
+    r.live.process_chunk(false).unwrap();
+    r.live.before_meeting_switch();
+    for (id, value) in [(1, 8192), (2, 16384)] {
+        let task = worker.take_queued().expect("one window for each device");
+        assert_eq!(task.target.as_ref().unwrap().segments, [(id, 0.0, 3000.0)]);
+        assert_eq!(task.pcm_samples, vec![value; 48000]);
+    }
 }

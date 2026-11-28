@@ -73,14 +73,16 @@ test('microphone and participant rows - refine arrives - both lose the prelimina
         { ...segment(2, 'Встреча началась'), event_type: 'meeting_start' },
         segment(3, 'с микрофона', { is_local: true, speaker: 'Я', refinable: true }),
         segment(4, 'смешанная конференция'),
+        segment(5, 'системный звук вне звонка', { refinable: true }),
     ] });
-    const [row, event, local, mixed] = p.rows();
+    const [row, event, local, mixed, system] = p.rows();
     assert.equal(row.dataset.refined, 'false');
     assert.equal(row.title, 'Предварительная расшифровка — будет уточнена');
     assert.equal(event.dataset.refined, undefined);
     assert.equal(local.dataset.refined, 'false');
     assert.equal(local.title, row.title);
     assert.equal(mixed.dataset.refined, undefined);
+    assert.equal(system.dataset.refined, 'false');
     p.receive({ type: 'transcript_refine', meeting_id: 'm1', updates: [{ segment_id: 1, text: 'чистовик' }, { segment_id: 3, text: 'целиком' }] });
     assert.deepEqual(p.shown()[2], { id: '3', text: 'целиком', refined: 'true' });
     assert.equal(local.title, '');
