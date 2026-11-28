@@ -26,7 +26,8 @@ are grouped separately, making it clear where a new file belongs.
 | `tests/` | Unit tests and E2E tools/fixtures |
 | `assets/readme/` | Images embedded in the main README |
 | `docs/` | [Guides, decisions, plans, research and experiment reports](README.md) |
-| `docs/bmad/`, `openspec/` | BMAD artifacts and OpenSpec specifications/change records |
+| `docs/bmad/` | BMAD brainstorming, specs and stories |
+| [`docs/archive/openspec/`](archive/openspec/) | Historical OpenSpec specifications and change proposals |
 | `.local/examples/` | Gitignored sample recordings and transcripts |
 
 The root keeps the Cargo workspace and alias for `cargo setup`, project

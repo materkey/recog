@@ -1,5 +1,5 @@
 //! Tailing `transcript.jsonl` across atomic rewrites, shared by the live watcher and
-//! the per-meeting watcher (D10 of `openspec/changes/per-speaker-stream-refine`).
+//! the per-meeting watcher (D10 of `docs/archive/openspec/changes/per-speaker-stream-refine`).
 //!
 //! `MeetingStorage.update_segments` replaces the file (`os.replace`), which changes
 //! the inode and usually shrinks it. A changed inode or a file shorter than the read

@@ -134,8 +134,8 @@ If the user asks for something unrelated (e.g. "напиши тест для X")
 
 ## Pointers
 
-- Spec: `openspec/specs/ktalk-copilot-chat/spec.md` (capability)
+- Spec: `docs/archive/openspec/specs/ktalk-copilot-chat/spec.md` (capability)
 - Server: `recog/copilot_channel.py`
 - Bridge protocol: `ktalk_bridge.py` `_process_message` for `copilot_*` cases
 - Extension UI: `browser-extension/src/ui.js` `handleCopilotReply`
-- Architecture decision: `openspec/changes/archive/2026-04-27-ktalk-claude-copilot-chat/design.md`
+- Architecture decision: `docs/archive/openspec/changes/archive/2026-04-27-ktalk-claude-copilot-chat/design.md`

@@ -62,12 +62,17 @@ htmlcov/
 # Agent tooling state
 _bmad/
 .codex/
-
-# Override global ignore (~/.config/git/ignore lists openspec/)
-!openspec/
 .bmad-loop/runs/
 .bmad-loop/cache/
 .bmad-loop/policy.toml
+
+# Share the review criteria and keep review runs and settings local.
+!/.revmux/
+/.revmux/*
+!/.revmux/profile.md
+
+# Keep the archived records visible under a global openspec/ ignore.
+!/docs/archive/openspec/
 
 # Local build products and legacy unpacked-extension location
 /build/

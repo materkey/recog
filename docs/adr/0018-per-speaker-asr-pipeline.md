@@ -123,7 +123,7 @@ PCM — recovery-маркер `[PCM recovered — back to per-speaker]`.
 
 - Plan: `docs/plans/2026-04-22-per-speaker-asr-pipeline.md`
 - Design doc: `docs/plans/2026-04-22-per-speaker-asr-pipeline-design.md`
-- OpenSpec (параллельная формулировка): `openspec/changes/per-speaker-asr-pipeline/`
+- OpenSpec (параллельная формулировка): `docs/archive/openspec/changes/per-speaker-asr-pipeline/`
 - Research: `tests/e2e/research/README.md` (commit BASE_REVISION)
 - Bench: `scripts/benchmarks/bench_gigaam_rtf.py`, `/tmp/bench_gigaam_rtf.json` (commit BASE_REVISION)
 - Prior ADRs: ADR-0010 (live-режим), ADR-0011 (meeting storage), ADR-0013 (AI-анализ)

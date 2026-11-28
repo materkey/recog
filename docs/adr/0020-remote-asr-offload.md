@@ -255,7 +255,7 @@ Env-консты в `recog/config.py` (паттерн `os.environ.get(...)` на
 
 ## References
 
-- **OpenSpec change** (детальный дизайн): `openspec/changes/remote-asr-offload/`
+- **OpenSpec change** (детальный дизайн): `docs/archive/openspec/changes/remote-asr-offload/`
   — `proposal.md`, `design.md`, `tasks.md`.
 - Gateway: `https://<gpu-host>/asr`
   (`GET /healthz`, `GET /v1/models`, `POST /v1/audio/transcriptions`).

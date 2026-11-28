@@ -41,7 +41,7 @@ per-pid rolling PCM ring, word-timestamp-alignment, inline JSONL rewrite чер�
 существующий `MeetingStorage.update_segments`, WS-broadcast `transcript_refine`
 в webapp и extension overlay с visual tier promotion.
 
-### Key decisions (D1–D12 из `openspec/changes/per-speaker-stream-refine/design.md`)
+### Key decisions (D1–D12 из `docs/archive/openspec/changes/per-speaker-stream-refine/design.md`)
 
 **D1. 1:1 соответствие live ↔ refined сегментов.** Каждый refine-pass переписывает
 `text` у не более чем одного live-сегмента на каждый `segment_id`, попавший в
@@ -268,7 +268,7 @@ upstream issues `pytorch/pytorch#93397`, `pytorch/pytorch#96975`.
 ## References
 
 - **OpenSpec change** (source of truth для детального дизайна):
-  `openspec/changes/per-speaker-stream-refine/` — `proposal.md`,
+  `docs/archive/openspec/changes/per-speaker-stream-refine/` — `proposal.md`,
   `design.md` (D1–D12), `tasks.md`.
 - Plans:
   - `docs/plans/2026-04-24-per-speaker-refine-backend.md`

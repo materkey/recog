@@ -3,7 +3,7 @@
 **Date**: 2026-04-22
 **Status**: Ready for ralphex execution
 **Reference design**: `docs/plans/2026-04-22-per-speaker-asr-pipeline-design.md` (detailed rationale)
-**Reference OpenSpec**: `openspec/changes/per-speaker-asr-pipeline/` (alternate formulation)
+**Reference OpenSpec**: `docs/archive/openspec/changes/per-speaker-asr-pipeline/` (alternate formulation)
 **Validated by**: `tests/e2e/research/` probes + `scripts/benchmarks/bench_gigaam_rtf.py` bench (committed BASE_REVISION, BASE_REVISION)
 
 ## Summary
@@ -251,7 +251,7 @@
 
 - Research: `tests/e2e/research/README.md`, commit BASE_REVISION
 - Bench: `scripts/benchmarks/bench_gigaam_rtf.py`, `/tmp/bench_gigaam_rtf.json`, commit BASE_REVISION
-- OpenSpec change: `openspec/changes/per-speaker-asr-pipeline/` (параллельное формулирование, применимо для справки)
+- OpenSpec change: `docs/archive/openspec/changes/per-speaker-asr-pipeline/` (параллельное формулирование, применимо для справки)
 - Design doc: `docs/plans/2026-04-22-per-speaker-asr-pipeline-design.md` (подробности по архитектуре и решениям)
 - Prior work: `docs/plans/2026-02-19-ktalk-diarization-optimization-design.md`
 - Existing per-participant MediaStream access: `browser-extension/src/audio-analyzer.js:92-112`

@@ -14,7 +14,6 @@ the current implementation contracts and commands used by coding agents.
 | [Experiments](experiments/) | Measurements, benchmark reports and supporting reference data; runnable benchmark scripts live in [`scripts/benchmarks/`](../scripts/benchmarks/) |
 | [Research](research/) | Investigations and exploratory notes that have not become architecture decisions |
 | [BMAD artifacts](bmad/) | BMAD brainstorming, specs, stories, reviews and deferred-work records; `_bmad-output` points here for tool compatibility |
-| [OpenSpec](../openspec/) | Tool-managed [specifications](../openspec/specs/) and [change proposals](../openspec/changes/), including [archived changes](../openspec/changes/archive/) |
 | [ASR server guide](asr-server.md) | Optional gateway/backend installation, configuration and transcription checks |
 | [Installation configuration](configuration.md) | The per-user `config.toml`: location, sections, moving from the old hosts file |
 | [Conference hosts](conference-hosts.md) | Local Jitsi/Element addresses, extension build and existing-recording aliases |
@@ -23,6 +22,14 @@ the current implementation contracts and commands used by coding agents.
 | [Quality gates](quality.md) | Run merge-base regression checks and interpret CRAP, duplication and structural reports |
 | [Linux package repositories](linux-packages.md) | How releases serve apt and pacman, sign their indexes on the Mac, and move each user's services to an upgraded package |
 | [CI runners](ci-runners.md) | Set up the self-hosted Linux container and macOS runner the workflow selects by label |
+
+## Historical records
+
+Older plans refer to `openspec/` at the repository root. Its
+[specifications](archive/openspec/specs/) and [change proposals](archive/openspec/changes/)
+are archived together under [`docs/archive/openspec/`](archive/openspec/).
+Use [implementation plans](plans/) for new work and [architecture decisions](adr/)
+to record design choices.
 
 Completed plans and experiment reports describe the implementation and paths
 at the time of the work. Use the repository layout and current source for
