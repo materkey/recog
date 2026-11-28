@@ -271,7 +271,7 @@ fn cached_model(cache: &Path) -> PathBuf {
 }
 
 #[test]
-fn v3_selected_when_prefetching_then_its_cached_path_and_nothing_downloaded() {
+fn no_model_selected_when_prefetching_then_cached_v3_is_used_offline() {
     // given
     let sandbox = Sandbox::new();
     let cache = sandbox.path("hf-hub");
@@ -279,7 +279,6 @@ fn v3_selected_when_prefetching_then_its_cached_path_and_nothing_downloaded() {
     // when
     let output = sandbox
         .command(&["prefetch"])
-        .env("RECOG_ASR_MODEL", "gigaam-v3")
         .env("HF_HUB_CACHE", &cache)
         .env("HF_ENDPOINT", "http://127.0.0.1:9")
         .output()
@@ -323,7 +322,7 @@ fn no_cached_model_and_no_hub_when_prefetching_then_the_download_fails_with_stat
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(
-        stderr.starts_with("Downloading the ASR model gigaam-v4...\nCould not download the ASR model: "),
+        stderr.starts_with("Downloading the ASR model gigaam-v3...\nCould not download the ASR model: "),
         "{stderr}"
     );
 }
@@ -351,6 +350,7 @@ fn corrupt_download_when_prefetching_v4_then_no_model_is_published() {
 
     let output = sandbox
         .command(&["prefetch"])
+        .env("RECOG_ASR_MODEL", "gigaam-v4")
         .env("HF_HOME", sandbox.path("hf"))
         .env("HF_ENDPOINT", endpoint)
         .output()

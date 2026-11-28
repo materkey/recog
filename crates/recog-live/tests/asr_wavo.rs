@@ -176,7 +176,7 @@ fn explicit_load_load_model_says_so_and_names_the_device() {
     asr.load_model(false).unwrap();
     asr.transcribe_chunk(Clip::F32(&[0.0; 10]), 16000);
     // then: one loading line, and the device named after the engine's
-    assert_eq!(captured.lines(), vec!["Загрузка модели gigaam-v4 (wavo)..."]);
+    assert_eq!(captured.lines(), vec!["Загрузка модели gigaam-v3 (wavo)..."]);
     assert_eq!(asr.device(), "wavo Fake GPU Metal");
 }
 

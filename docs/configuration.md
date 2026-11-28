@@ -50,7 +50,7 @@ declares its variable, type and default there. `RECOG_CONFIG_FILE` may be set in
 
 `[asr] model` (`RECOG_ASR_MODEL`) selects the model for local recognition,
 including the fallback when a remote gateway is unavailable. The default is
-`gigaam-v4`. To roll back, set `model = "gigaam-v3"` under `[asr]`, run
+`gigaam-v3`. To use v4, set `model = "gigaam-v4"` under `[asr]`, run
 `recog prefetch` and restart the live service. The gateway still uses
 `[asr] remote_model`.
 
