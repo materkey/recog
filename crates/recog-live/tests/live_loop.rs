@@ -752,3 +752,61 @@ fn output_switch_and_a_retry_without_wav_when_refined_then_each_device_keeps_its
         assert_eq!(task.pcm_samples, vec![value; 48000]);
     }
 }
+
+#[test]
+fn long_capture_chunks_when_the_next_would_clip_a_pending_row_then_both_rows_get_complete_windows() {
+    let r = mic_rig();
+    r.storage();
+    let worker = queued_worker(&r);
+    for (i, phrase) in ["первая", "вторая"].iter().enumerate() {
+        r.asr.says(phrase);
+        mic(&r).push(speech(12.0), T0 + i as f64 * 11.5);
+        r.live.process_chunk(true).unwrap();
+    }
+    r.live.before_meeting_switch();
+    let first = worker.take_queued().unwrap();
+    assert_eq!(first.target.as_ref().unwrap().segments, [(1, 0.0, 12000.0)]);
+    assert_eq!(first.pcm_samples.len(), 192000);
+    let second = worker.take_queued().unwrap();
+    assert_eq!(second.target.as_ref().unwrap().segments, [(2, 12000.0, 23500.0)]);
+    assert_eq!(second.pcm_samples.len(), 184000);
+}
+
+#[test]
+fn entirely_overlapping_or_oversized_audio_when_live_writes_a_row_then_only_replaceable_rows_are_preliminary() {
+    let r = mic_rig();
+    r.storage();
+    let worker = queued_worker(&r);
+    for (duration, phrase) in [(0.5, "первая"), (0.5, "вторая"), (22.0, "третья")] {
+        r.asr.says(phrase);
+        mic(&r).push(speech(duration), T0);
+        r.live.process_chunk(true).unwrap();
+    }
+    let rows = r.rows();
+    assert_eq!(field(&rows[0], "refinable"), &Value::Bool(true));
+    assert_eq!(field(&rows[1], "refinable"), &Value::Null);
+    assert_eq!(field(&rows[2], "refinable"), &Value::Null);
+    r.live.before_meeting_switch();
+    assert_eq!(worker.take_queued().unwrap().target.as_ref().unwrap().segments, [(1, 0.0, 500.0)]);
+    assert!(worker.take_queued().is_none());
+}
+
+#[test]
+fn intermittent_speech_across_exactly_twenty_seconds_when_flushed_then_both_rows_share_the_full_window() {
+    let r = mic_rig();
+    r.storage();
+    let worker = queued_worker(&r);
+    for (i, phrase) in ["раз", "два"].iter().enumerate() {
+        let mut audio = silence(10.25);
+        for frame in audio.chunks_mut(16000) {
+            frame[..1600].fill(0.25);
+        }
+        r.asr.says(phrase);
+        mic(&r).push(audio, T0 + i as f64 * 9.75);
+        r.live.process_chunk(true).unwrap();
+    }
+    assert!(worker.take_queued().is_none(), "the complete window still fits");
+    r.live.before_meeting_switch();
+    let task = worker.take_queued().unwrap();
+    assert_eq!(task.target.as_ref().unwrap().segments, [(1, 0.0, 10250.0), (2, 10250.0, 20000.0)]);
+}

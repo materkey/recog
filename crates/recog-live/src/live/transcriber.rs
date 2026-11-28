@@ -1159,7 +1159,7 @@ impl Live {
         track: CaptureTrack,
         audio: Option<&NextChunk>,
         muted: bool,
-        mut row: Option<NewSegment>,
+        row: Option<NewSegment>,
         generation: i64,
     ) -> Result<i64, String> {
         let mut st = lock(&self.state);
@@ -1167,39 +1167,44 @@ impl Live {
             return Ok(0);
         }
         let Some(storage) = self.storage() else { return Ok(0) };
-        let enabled = audio.is_some() && self.refine_worker().is_some_and(|w| !w.is_paused());
-        let id = row
-            .as_mut()
-            .map(|r| {
-                r.refinable = enabled;
-                storage.append_segment(r).map_err(storage_error)
-            })
-            .transpose()?;
-        if let Some(next) = audio.filter(|_| enabled)
-            && let Some(meeting) = storage.current_meeting_path()
+        if let Some(next) = audio
+            && let Some(stream) = self.capture_stream(&mut st, track, &storage, next.epoch)
         {
-            self.advance_capture(&mut st.capture_refines, track, meeting, next, muted, id);
+            let new = stream.new_samples(&next.chunk);
+            if new.is_empty() {
+                return Ok(append_capture_row(&storage, row, false)?.unwrap_or(0));
+            }
+            if stream.would_clip_row(new.len()) {
+                self.offer_capture_window(stream, track, true);
+            }
+            let fits = new.len() <= (PCM_REFINE_WINDOW_S * f64::from(SAMPLE_RATE)) as usize;
+            let id = append_capture_row(&storage, row, fits)?;
+            stream.append(new, muted, id.filter(|_| fits));
+            self.offer_capture_window(stream, track, false);
+            Ok(id.unwrap_or(0))
+        } else {
+            Ok(append_capture_row(&storage, row, false)?.unwrap_or(0))
         }
-        Ok(id.unwrap_or(0))
     }
 
-    fn advance_capture(
+    fn capture_stream<'a>(
         &self,
-        streams: &mut HashMap<CaptureTrack, CaptureRefine>,
+        st: &'a mut State,
         track: CaptureTrack,
-        meeting: PathBuf,
-        next: &NextChunk,
-        muted: bool,
-        id: Option<i64>,
-    ) {
-        if streams.get(&track).is_some_and(|s| !s.continues(&meeting, next.epoch))
+        storage: &MeetingStorage,
+        epoch: u64,
+    ) -> Option<&'a mut CaptureRefine> {
+        if self.refine_worker()?.is_paused() {
+            return None;
+        }
+        let meeting = storage.current_meeting_path()?;
+        let streams = &mut st.capture_refines;
+        if streams.get(&track).is_some_and(|s| !s.continues(&meeting, epoch))
             && let Some(mut previous) = streams.remove(&track)
         {
             self.offer_capture_window(&mut previous, track, true);
         }
-        let stream = streams.entry(track).or_insert_with(|| CaptureRefine::new(meeting, next.epoch));
-        stream.append(&next.chunk, muted, id);
-        self.offer_capture_window(stream, track, false);
+        Some(streams.entry(track).or_insert_with(|| CaptureRefine::new(meeting, epoch)))
     }
 
     fn flush_capture_windows(&self, st: &mut State) {
@@ -2120,6 +2125,18 @@ fn rebased_words(result: &RefineResult) -> Vec<(f64, String)> {
             (!text.is_empty()).then(|| (result.task.offset_base_ms + w.start as f64, text.to_owned()))
         })
         .collect()
+}
+
+fn append_capture_row(
+    storage: &MeetingStorage,
+    row: Option<NewSegment>,
+    refinable: bool,
+) -> Result<Option<i64>, String> {
+    row.map(|mut row| {
+        row.refinable = refinable;
+        storage.append_segment(&row).map_err(storage_error)
+    })
+    .transpose()
 }
 
 /// A capture window owns its complete rows. When the refined phrase contains words

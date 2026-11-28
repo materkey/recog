@@ -2,7 +2,7 @@
 use std::path::PathBuf;
 
 use crate::capture::buffer::CAPTURE_OVERLAP_S;
-use crate::config::{PCM_REFINE_MONOLOG_CAP_S, SAMPLE_RATE, VAD_RMS_THRESHOLD};
+use crate::config::{PCM_REFINE_WINDOW_S, SAMPLE_RATE, VAD_RMS_THRESHOLD};
 use crate::live::text::rms_f32;
 use crate::refine::{CaptureTrack, RefineSource, RefineTarget, RefineTask};
 use crate::refine_stream::{RefineStream, duration_ms};
@@ -23,10 +23,18 @@ impl CaptureRefine {
         self.meeting == meeting && self.epoch == epoch
     }
 
-    pub(super) fn append(&mut self, chunk: &[f32], muted: bool, row: Option<i64>) {
+    pub(super) fn new_samples<'a>(&self, chunk: &'a [f32]) -> &'a [f32] {
         let overlap =
             if self.stream.audio_ms == 0.0 { 0 } else { (CAPTURE_OVERLAP_S * f64::from(SAMPLE_RATE)) as usize };
-        let new = &chunk[overlap.min(chunk.len())..];
+        &chunk[overlap.min(chunk.len())..]
+    }
+
+    pub(super) fn would_clip_row(&self, samples: usize) -> bool {
+        let end = self.stream.audio_ms + duration_ms(samples, SAMPLE_RATE);
+        self.rows.first().is_some_and(|&(_, start, _)| end - start > PCM_REFINE_WINDOW_S * 1000.0)
+    }
+
+    pub(super) fn append(&mut self, new: &[f32], muted: bool, row: Option<i64>) {
         for frame in new.chunks(SAMPLE_RATE as usize / 10) {
             let ms = duration_ms(frame.len(), SAMPLE_RATE);
             if muted || rms_f32(frame) < VAD_RMS_THRESHOLD {
@@ -48,20 +56,11 @@ impl CaptureRefine {
     }
 
     pub(super) fn take(&mut self, track: CaptureTrack, generation: i64, now: f64, forced: bool) -> Option<RefineTask> {
-        // Brief gaps inside a turn still occupy the window: keep its first row in
-        // the ring even when 15 seconds of voiced frames span more than 20 seconds.
-        let long_turn = self
-            .rows
-            .first()
-            .is_some_and(|&(_, start, _)| self.stream.audio_ms - start >= PCM_REFINE_MONOLOG_CAP_S * 1000.0);
-        let (pcm_samples, offset_base_ms) = self.stream.take_window(forced || long_turn)?;
-        let segments = std::mem::take(&mut self.rows)
-            .into_iter()
-            .filter(|&(_, start, _)| start >= offset_base_ms - 1e-6)
-            .collect::<Vec<_>>();
-        if segments.is_empty() {
+        let (pcm_samples, offset_base_ms) = self.stream.take_window(forced)?;
+        if self.rows.is_empty() {
             return None;
         }
+        let segments = std::mem::take(&mut self.rows);
         Some(RefineTask {
             source: RefineSource::Capture(track),
             pcm_samples,
