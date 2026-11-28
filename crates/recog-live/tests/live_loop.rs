@@ -796,17 +796,20 @@ fn intermittent_speech_across_exactly_twenty_seconds_when_flushed_then_both_rows
     let r = mic_rig();
     r.storage();
     let worker = queued_worker(&r);
+    // The window starts partway through the source clock, after a long quiet stretch.
+    mic(&r).push(silence(10.5), T0);
+    r.live.process_chunk(true).unwrap();
     for (i, phrase) in ["раз", "два"].iter().enumerate() {
-        let mut audio = silence(10.25);
+        let mut audio = silence(10.5);
         for frame in audio.chunks_mut(16000) {
             frame[..1600].fill(0.25);
         }
         r.asr.says(phrase);
-        mic(&r).push(audio, T0 + i as f64 * 9.75);
+        mic(&r).push(audio, T0 + 10.0 + i as f64 * 10.0);
         r.live.process_chunk(true).unwrap();
     }
     assert!(worker.take_queued().is_none(), "the complete window still fits");
     r.live.before_meeting_switch();
     let task = worker.take_queued().unwrap();
-    assert_eq!(task.target.as_ref().unwrap().segments, [(1, 0.0, 10250.0), (2, 10250.0, 20000.0)]);
+    assert_eq!(task.target.as_ref().unwrap().segments, [(1, 10500.0, 20500.0), (2, 20500.0, 30500.0)]);
 }
