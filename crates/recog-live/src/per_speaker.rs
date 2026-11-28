@@ -29,7 +29,7 @@
 //! - Callback errors are `AsrError` values (`TemporarilyUnavailable` holds the
 //!   batch); their message is logged as Python logs the exception's text.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -37,11 +37,11 @@ use std::time::Duration;
 use crate::asr::AsrError;
 use crate::clock::{SharedClock, SystemClock};
 use crate::config::{
-    PCM_BATCH_INTERVAL_MS, PCM_CHUNK_DURATION_S, PCM_CHUNK_OVERLAP_MS, PCM_CHUNK_PAYLOAD_S, PCM_MAX_BATCH_SIZE,
-    PCM_REFINE_MONOLOG_CAP_S, PCM_REFINE_WINDOW_S, PCM_SILENCE_WATCHDOG_S, SPEAKER_TURN_GAP,
+    PCM_BATCH_INTERVAL_MS, PCM_CHUNK_OVERLAP_MS, PCM_CHUNK_PAYLOAD_S, PCM_MAX_BATCH_SIZE, PCM_SILENCE_WATCHDOG_S,
 };
 use crate::log::Logger;
 use crate::refine::{Event, RefineTask};
+use crate::refine_stream::{RefineStream, duration_ms};
 
 /// The default sample rate when a chunk says 0, Python's `sample_rate or 16000`.
 const DEFAULT_SAMPLE_RATE: u32 = 16_000;
@@ -189,17 +189,10 @@ struct State {
     meeting_active_since: Option<f64>,
     last_drain_generation: Option<i64>,
     refine_submit_callback: Option<RefineSubmit>,
-    pcm_rings: BTreeMap<String, VecDeque<(Vec<i16>, f64)>>,
-    pid_audio_ms: BTreeMap<String, f64>,
-    /// The keys of `pid_audio_ms` in insertion order, which a Python dict keeps: the
-    /// refine candidates of a tick are taken in this order.
+    streams: BTreeMap<String, RefineStream>,
+    /// Python's insertion order for the refine candidates of a tick.
     pid_audio_order: Vec<String>,
-    pid_drained_ms: BTreeMap<String, f64>,
-    refine_watermark_ms: BTreeMap<String, f64>,
-    silence_ms: BTreeMap<String, f64>,
-    continuous_speech_ms: BTreeMap<String, f64>,
     pids_had_chunk_since_last_tick: BTreeSet<String>,
-    pid_sample_rate: BTreeMap<String, u32>,
 }
 
 struct Inner {
@@ -213,7 +206,6 @@ struct Inner {
     max_chunks_per_pid: usize,
     clock: SharedClock,
     logger: Logger,
-    ring_capacity_ms: f64,
     state: Mutex<State>,
     stop_event: Event,
     wake_event: Event,
@@ -238,16 +230,6 @@ fn round2(x: f64) -> f64 {
     format!("{x:.2}").parse().unwrap_or(x)
 }
 
-/// Python's `max(0.0, x)`: `x` only when it is greater.
-fn max_zero(x: f64) -> f64 {
-    if x > 0.0 { x } else { 0.0 }
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn as_f64(n: usize) -> f64 {
-    n as f64
-}
-
 impl PerSpeakerIngest {
     #[must_use]
     pub fn new(transcribe_callback: TranscribeCallback, options: IngestOptions) -> Self {
@@ -264,7 +246,6 @@ impl PerSpeakerIngest {
             max_chunks_per_pid: options.max_chunks_per_pid,
             clock: options.clock,
             logger: options.logger,
-            ring_capacity_ms: (PCM_REFINE_WINDOW_S + PCM_CHUNK_DURATION_S + 3.0) * 1000.0,
             state: Mutex::new(state),
             stop_event: Event::default(),
             wake_event: Event::default(),
@@ -355,8 +336,8 @@ impl PerSpeakerIngest {
             state.pcm_ever_seen = true;
 
             let sample_rate = if chunk.sample_rate == 0 { DEFAULT_SAMPLE_RATE } else { chunk.sample_rate };
-            strip_overlap(&mut samples, !state.pid_audio_ms.contains_key(&pid), sample_rate);
-            let bounds = append_to_ring(state, inner.ring_capacity_ms, &pid, samples, sample_rate);
+            strip_overlap(&mut samples, !state.streams.contains_key(&pid), sample_rate);
+            let bounds = append_to_ring(state, &pid, samples, sample_rate);
             let buffered = BufferedChunk {
                 chunk,
                 meeting_generation: generation,
@@ -505,7 +486,7 @@ impl PerSpeakerIngest {
     /// The pid's audio clock (ms): the overlap-stripped audio enqueued this meeting.
     #[must_use]
     pub fn get_pid_audio_ms(&self, pid: &str) -> f64 {
-        self.inner.lock().pid_audio_ms.get(pid).copied().unwrap_or(0.0)
+        self.inner.lock().streams.get(pid).map_or(0.0, |s| s.audio_ms)
     }
 
     /// The chunks buffered per pid (empty lists of pids already drained included).
@@ -517,34 +498,22 @@ impl PerSpeakerIngest {
     /// The pids with refine bookkeeping.
     #[must_use]
     pub fn refine_pids(&self) -> Vec<String> {
-        let state = self.inner.lock();
-        let mut pids: BTreeSet<String> = state.pid_audio_ms.keys().cloned().collect();
-        pids.extend(state.pcm_rings.keys().cloned());
-        pids.extend(state.silence_ms.keys().cloned());
-        pids.extend(state.pids_had_chunk_since_last_tick.iter().cloned());
-        pids.into_iter().collect()
+        self.inner.lock().streams.keys().cloned().collect()
     }
 
     /// The pid's refine bookkeeping, None when the ingest knows nothing of it.
     #[must_use]
     pub fn refine_state(&self, pid: &str) -> Option<PidRefineState> {
         let state = self.inner.lock();
-        let known = state.pid_audio_ms.contains_key(pid)
-            || state.pcm_rings.contains_key(pid)
-            || state.silence_ms.contains_key(pid)
-            || state.pids_had_chunk_since_last_tick.contains(pid);
-        known.then(|| PidRefineState {
-            ring: state
-                .pcm_rings
-                .get(pid)
-                .map(|r| r.iter().map(|(s, end)| (s.len(), *end)).collect())
-                .unwrap_or_default(),
-            audio_ms: state.pid_audio_ms.get(pid).copied().unwrap_or(0.0),
-            drained_ms: state.pid_drained_ms.get(pid).copied(),
-            watermark_ms: state.refine_watermark_ms.get(pid).copied(),
-            silence_ms: state.silence_ms.get(pid).copied(),
-            continuous_speech_ms: state.continuous_speech_ms.get(pid).copied(),
-            sample_rate: state.pid_sample_rate.get(pid).copied(),
+        let stream = state.streams.get(pid)?;
+        Some(PidRefineState {
+            ring: stream.ring_entries(),
+            audio_ms: stream.audio_ms,
+            drained_ms: stream.drained_ms,
+            watermark_ms: Some(stream.watermark_ms),
+            silence_ms: Some(stream.silence_ms),
+            continuous_speech_ms: Some(stream.continuous_speech_ms),
+            sample_rate: Some(stream.sample_rate),
             had_chunk_since_last_tick: state.pids_had_chunk_since_last_tick.contains(pid),
         })
     }
@@ -569,24 +538,7 @@ impl PerSpeakerIngest {
     fn refine_candidate(&self, pid: &str, forced: bool) -> Option<RefineTask> {
         let inner = &self.inner;
         let mut state = inner.lock();
-        let trigger = refine_trigger(&state, pid, forced)?;
-        let ring = state.pcm_rings.get(pid).filter(|r| !r.is_empty())?;
-        let sr = f64::from(pid_sample_rate(&state, pid));
-        let window_ms = PCM_REFINE_WINDOW_S * 1000.0;
-        let target_ms = trigger.unrefined_ms.min(window_ms);
-        #[allow(clippy::cast_possible_truncation)]
-        let target_samples = (target_ms * sr / 1000.0).round_ties_even() as i64;
-        if target_samples <= 0 {
-            return None;
-        }
-        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-        let pcm = pull_window(ring, trigger.drained_ms, trigger.watermark, target_samples as usize)?;
-        let actual_samples_ms = (as_f64(pcm.len()) / sr) * 1000.0;
-        let offset_base_ms = max_zero(trigger.drained_ms - actual_samples_ms);
-        state.refine_watermark_ms.insert(pid.to_owned(), trigger.drained_ms);
-        if trigger.monolog {
-            state.continuous_speech_ms.insert(pid.to_owned(), 0.0);
-        }
+        let (pcm, offset_base_ms) = state.streams.get_mut(pid)?.take_window(forced)?;
         Some(RefineTask {
             pid: pid.to_owned(),
             pcm_samples: pcm,
@@ -616,78 +568,6 @@ impl Drop for PerSpeakerIngest {
             self.stop(Duration::from_secs(2));
         }
     }
-}
-
-/// Drops the oldest ring entries of `pid` while it holds more than the capacity,
-/// whole chunks at a time, keeping at least one.
-/// Why a pid's audio is due for refine.
-struct RefineTrigger {
-    drained_ms: f64,
-    watermark: f64,
-    unrefined_ms: f64,
-    /// The continuous-speech cap fired (not only the turn gap).
-    monolog: bool,
-}
-
-/// The pid's drained audio after its watermark, when a turn gap or the monolog cap
-/// makes it due, or `forced`.
-fn refine_trigger(state: &State, pid: &str, forced: bool) -> Option<RefineTrigger> {
-    let drained_ms = state.pid_drained_ms.get(pid).copied().unwrap_or(0.0);
-    let watermark = state.refine_watermark_ms.get(pid).copied().unwrap_or(0.0);
-    let unrefined_ms = drained_ms - watermark;
-    if unrefined_ms <= 0.0 {
-        return None;
-    }
-    let silence_ms = state.silence_ms.get(pid).copied().unwrap_or(0.0);
-    let continuous_ms = state.continuous_speech_ms.get(pid).copied().unwrap_or(0.0);
-    let gap_triggered = silence_ms >= SPEAKER_TURN_GAP * 1000.0;
-    let monolog = continuous_ms >= PCM_REFINE_MONOLOG_CAP_S * 1000.0;
-    if !(forced || gap_triggered || monolog) {
-        return None;
-    }
-    Some(RefineTrigger { drained_ms, watermark, unrefined_ms, monolog })
-}
-
-fn pid_sample_rate(state: &State, pid: &str) -> u32 {
-    match state.pid_sample_rate.get(pid).copied().unwrap_or(DEFAULT_SAMPLE_RATE) {
-        0 => DEFAULT_SAMPLE_RATE,
-        sr => sr,
-    }
-}
-
-/// The ring's newest drained audio after the watermark, up to `target_samples` (its
-/// oldest samples cut); None when there is none.
-fn pull_window(
-    ring: &VecDeque<(Vec<i16>, f64)>,
-    drained_ms: f64,
-    watermark: f64,
-    target_samples: usize,
-) -> Option<Vec<i16>> {
-    let mut pulled: Vec<&[i16]> = Vec::new();
-    let mut total = 0;
-    for (samples, entry_end_ms) in ring.iter().rev() {
-        // Audio not yet drained to live has no live segment to refine.
-        if *entry_end_ms > drained_ms {
-            continue;
-        }
-        // Older entries were covered by a previous refine.
-        if *entry_end_ms <= watermark {
-            break;
-        }
-        pulled.push(samples);
-        total += samples.len();
-        if total >= target_samples {
-            break;
-        }
-    }
-    if pulled.is_empty() {
-        return None;
-    }
-    let mut pcm: Vec<i16> = pulled.iter().rev().flat_map(|s| s.iter().copied()).collect();
-    if pcm.len() > target_samples {
-        pcm.drain(..pcm.len() - target_samples);
-    }
-    Some(pcm)
 }
 
 /// A chunk's pid counters: name, count, time, sequence gaps and reorders.
@@ -738,25 +618,17 @@ fn strip_overlap(samples: &mut Vec<i16>, first_chunk_for_pid: bool, sample_rate:
 /// The samples onto the pid's audio timeline and refine ring, its silence reset and
 /// its continuous speech grown; the chunk's (start, end) on that timeline, (0, 0) for
 /// no audio.
-fn append_to_ring(state: &mut State, capacity_ms: f64, pid: &str, samples: Vec<i16>, sample_rate: u32) -> (f64, f64) {
-    let chunk_ms = (as_f64(samples.len()) / f64::from(sample_rate)) * 1000.0;
-    if samples.is_empty() || chunk_ms <= 0.0 {
+fn append_to_ring(state: &mut State, pid: &str, samples: Vec<i16>, sample_rate: u32) -> (f64, f64) {
+    if samples.is_empty() {
         return (0.0, 0.0);
     }
-    let prev_pid_audio_ms = state.pid_audio_ms.get(pid).copied().unwrap_or(0.0);
-    let end = prev_pid_audio_ms + chunk_ms;
-    if state.pid_audio_ms.insert(pid.to_owned(), end).is_none() {
+    let stream = state.streams.entry(pid.to_owned()).or_insert_with(|| {
         state.pid_audio_order.push(pid.to_owned());
-    }
-    state.pcm_rings.entry(pid.to_owned()).or_default().push_back((samples, end));
-    state.refine_watermark_ms.entry(pid.to_owned()).or_insert(0.0);
-    state.silence_ms.insert(pid.to_owned(), 0.0);
-    let continuous = state.continuous_speech_ms.get(pid).copied().unwrap_or(0.0) + chunk_ms;
-    state.continuous_speech_ms.insert(pid.to_owned(), continuous);
-    state.pid_sample_rate.insert(pid.to_owned(), sample_rate);
-    enforce_ring_capacity(state, capacity_ms, pid, sample_rate);
+        RefineStream::default()
+    });
+    stream.speech(duration_ms(samples.len(), sample_rate));
     state.pids_had_chunk_since_last_tick.insert(pid.to_owned());
-    (prev_pid_audio_ms, end)
+    stream.append(samples, sample_rate)
 }
 
 /// The chunk into the pid's buffer at its sequence's place, the oldest dropped past
@@ -772,42 +644,14 @@ fn buffer_chunk(state: &mut State, pid: String, idx: usize, buffered: BufferedCh
     dropped
 }
 
-fn enforce_ring_capacity(state: &mut State, capacity_ms: f64, pid: &str, sample_rate: u32) {
-    let Some(ring) = state.pcm_rings.get_mut(pid) else { return };
-    if ring.is_empty() || sample_rate == 0 {
-        return;
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let cap_samples = (capacity_ms * f64::from(sample_rate) / 1000.0) as usize;
-    if cap_samples == 0 {
-        return;
-    }
-    let mut total: usize = ring.iter().map(|(s, _)| s.len()).sum();
-    while total > cap_samples && ring.len() > 1 {
-        if let Some((oldest, _)) = ring.pop_front() {
-            total -= oldest.len();
-        }
-    }
-}
-
-/// Advances the silence of pids without a chunk since the last tick; silence past the
-/// turn gap resets continuous speech.
+/// Advance idle participants' silence by one ingest tick.
 fn update_per_pid_silence(state: &mut State) {
-    let touched = std::mem::take(&mut state.pids_had_chunk_since_last_tick);
-    let turn_gap_ms = SPEAKER_TURN_GAP * 1000.0;
-    #[allow(clippy::cast_precision_loss)]
-    let interval = PCM_BATCH_INTERVAL_MS as f64;
-    let pids: Vec<String> = state.pid_audio_ms.keys().cloned().collect();
-    for pid in pids {
-        if touched.contains(&pid) {
-            continue;
-        }
-        let new_silence = state.silence_ms.get(&pid).copied().unwrap_or(0.0) + interval;
-        state.silence_ms.insert(pid.clone(), new_silence);
-        if new_silence >= turn_gap_ms {
-            state.continuous_speech_ms.insert(pid, 0.0);
+    for (pid, stream) in &mut state.streams {
+        if !state.pids_had_chunk_since_last_tick.contains(pid) {
+            stream.silence(PCM_BATCH_INTERVAL_MS as f64);
         }
     }
+    state.pids_had_chunk_since_last_tick.clear();
 }
 
 impl Inner {
@@ -863,9 +707,8 @@ impl Inner {
                 continue;
             }
             let pcm = decode_pcm_int16(&buffered.chunk.pcm);
-            let drained = state.pid_drained_ms.get(&best_pid).copied().unwrap_or(0.0);
-            if buffered.pid_audio_ms_end > drained {
-                state.pid_drained_ms.insert(best_pid, buffered.pid_audio_ms_end);
+            if let Some(stream) = state.streams.get_mut(&best_pid) {
+                stream.drained(buffered.pid_audio_ms_end);
             }
             let chunk = buffered.chunk;
             batch.push(BatchedChunk {
