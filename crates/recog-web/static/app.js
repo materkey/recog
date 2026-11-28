@@ -1083,8 +1083,8 @@ const views = {
             return div;
         },
 
-        // Only a row the refine will rewrite (a participant's own audio) shows as
-        // preliminary; the microphone and the mixed system audio are final as written.
+        // The recorder marks rows with a pending audio window, including microphone turns.
+        // Older recordings and mixed conference rows can lack this flag.
         markLiveRefineState(div, seg) {
             if (!seg.event_type && (seg.refinable === true || seg.refined === true)) {
                 div.dataset.refined = seg.refined === true ? 'true' : 'false';

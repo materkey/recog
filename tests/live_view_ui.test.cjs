@@ -65,21 +65,25 @@ test('meeting shown - meeting_change arrives - old rows go and the new meeting i
     assert.equal(p.transcript(), 'Waiting for transcription...');
 });
 
-test('refine enabled - tier-1 rows arrive - only the refinable ones are preliminary until refined', () => {
+test('microphone and participant rows - refine arrives - both lose the preliminary cue', () => {
     const p = livePage();
     p.init([], { refine_enabled: true });
     p.receive({ type: 'segments', data: [
         segment(1, 'черновик', { refinable: true }),
         { ...segment(2, 'Встреча началась'), event_type: 'meeting_start' },
-        segment(3, 'с микрофона', { is_local: true, speaker: 'Я' }),
+        segment(3, 'с микрофона', { is_local: true, speaker: 'Я', refinable: true }),
+        segment(4, 'смешанная конференция'),
     ] });
-    const [row, event, local] = p.rows();
+    const [row, event, local, mixed] = p.rows();
     assert.equal(row.dataset.refined, 'false');
     assert.equal(row.title, 'Предварительная расшифровка — будет уточнена');
     assert.equal(event.dataset.refined, undefined);
-    assert.equal(local.dataset.refined, undefined);
+    assert.equal(local.dataset.refined, 'false');
+    assert.equal(local.title, row.title);
+    assert.equal(mixed.dataset.refined, undefined);
+    p.receive({ type: 'transcript_refine', meeting_id: 'm1', updates: [{ segment_id: 1, text: 'чистовик' }, { segment_id: 3, text: 'целиком' }] });
+    assert.deepEqual(p.shown()[2], { id: '3', text: 'целиком', refined: 'true' });
     assert.equal(local.title, '');
-    p.receive({ type: 'transcript_refine', meeting_id: 'm1', updates: [{ segment_id: 1, text: 'чистовик' }] });
     assert.deepEqual(p.shown()[0], { id: '1', text: 'чистовик', refined: 'true' });
     assert.equal(p.rows()[0].title, '');
 });

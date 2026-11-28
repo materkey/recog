@@ -11,6 +11,10 @@ reasoning.
 
 ### Changed
 
+- Microphone transcripts now show a preliminary line for each short chunk.
+  After a pause, Recog recognizes the whole turn and corrects the lines together,
+  including words repeated where chunks overlap. Run `cargo setup` after `git pull`.
+
 - Local recognition (backend `auto` or `wavo`) and the local fallback of
   `backend = "remote"` now use GigaAM v4. The optional ASR gateway keeps its own
   model. After `git pull`, run `cargo setup` to download and verify the
