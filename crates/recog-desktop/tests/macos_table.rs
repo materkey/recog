@@ -7,6 +7,7 @@
 use std::io::Read as _;
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use recog_desktop::system;
@@ -24,6 +25,15 @@ impl Drop for Started {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// Held while a test creates sockets or starts a child. On macOS std marks a new socket
+/// close-on-exec only after `socket()` returns, so a child that another test of this
+/// binary starts in between keeps the socket and lists its listener as its own.
+static DESCRIPTORS: Mutex<()> = Mutex::new(());
+
+fn descriptors() -> MutexGuard<'static, ()> {
+    DESCRIPTORS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn now() -> f64 {
@@ -46,6 +56,7 @@ fn real_table_given_a_child_of_this_test_when_read_then_psutil_answers() {
     if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
         environment.push(("LLVM_PROFILE_FILE".to_owned(), profile));
     }
+    let starting = descriptors();
     let _listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
     let before = now();
     let child = Command::new(&program)
@@ -57,6 +68,7 @@ fn real_table_given_a_child_of_this_test_when_read_then_psutil_answers() {
         .spawn()
         .unwrap();
     let after = now();
+    drop(starting);
     let child = Started(child);
     let pid = i64::from(child.0.id());
     let table = system::table();
@@ -85,6 +97,7 @@ fn real_table_given_a_child_of_this_test_when_read_then_psutil_answers() {
 fn real_table_given_sockets_of_this_process_when_listeners_read_then_its_tcp_listeners_only() {
     // given: a loopback listener with an accepted connection and a UDP socket on its
     // port, and an IPv6 loopback listener
+    let _creating = descriptors();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
