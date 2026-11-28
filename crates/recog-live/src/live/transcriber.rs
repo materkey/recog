@@ -1186,15 +1186,12 @@ impl Live {
         row: Option<NewSegment>,
     ) -> Result<i64, String> {
         let new = stream.new_samples(samples);
-        if new.is_empty() {
-            return Ok(append_capture_row(storage, row, false)?.unwrap_or(0));
-        }
         if stream.would_clip_row(new.len()) {
             self.offer_capture_window(stream, track, true);
         }
-        let fits = new.len() <= (PCM_REFINE_WINDOW_S * f64::from(SAMPLE_RATE)) as usize;
+        let fits = stream.row_fits(new.len());
         let id = append_capture_row(storage, row, fits)?;
-        stream.append(new, muted, id.filter(|_| fits));
+        stream.append(new, muted, id, fits);
         self.offer_capture_window(stream, track, false);
         Ok(id.unwrap_or(0))
     }

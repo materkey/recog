@@ -12,11 +12,13 @@ pub(super) struct CaptureRefine {
     meeting: PathBuf,
     epoch: u64,
     rows: Vec<(i64, f64, f64)>,
+    /// Earliest sample the next row can claim, even after pending rows have been submitted.
+    next_row_start_ms: f64,
 }
 
 impl CaptureRefine {
     pub(super) fn new(meeting: PathBuf, epoch: u64) -> Self {
-        Self { meeting, epoch, stream: RefineStream::default(), rows: Vec::new() }
+        Self { meeting, epoch, stream: RefineStream::default(), rows: Vec::new(), next_row_start_ms: 0.0 }
     }
 
     pub(super) fn continues(&self, meeting: &std::path::Path, epoch: u64) -> bool {
@@ -34,7 +36,27 @@ impl CaptureRefine {
         self.rows.first().is_some_and(|&(_, start, _)| end - start > PCM_REFINE_WINDOW_S * 1000.0)
     }
 
-    pub(super) fn append(&mut self, new: &[f32], muted: bool, row: Option<i64>) {
+    pub(super) fn row_fits(&self, samples: usize) -> bool {
+        let end = self.stream.audio_ms + duration_ms(samples, SAMPLE_RATE);
+        samples != 0 && end - self.next_row_start_ms <= PCM_REFINE_WINDOW_S * 1000.0
+    }
+
+    pub(super) fn append(&mut self, new: &[f32], muted: bool, row: Option<i64>, refinable: bool) {
+        if !new.is_empty() {
+            self.append_audio(new, muted);
+        }
+        let end = self.stream.audio_ms;
+        if let Some(id) = row {
+            if refinable {
+                self.rows.push((id, self.next_row_start_ms, end));
+            }
+            self.next_row_start_ms = end;
+        } else {
+            self.next_row_start_ms = self.next_row_start_ms.max(end - CAPTURE_OVERLAP_S * 1000.0);
+        }
+    }
+
+    fn append_audio(&mut self, new: &[f32], muted: bool) {
         for frame in new.chunks(SAMPLE_RATE as usize / 10) {
             let ms = duration_ms(frame.len(), SAMPLE_RATE);
             if muted || rms_f32(frame) < VAD_RMS_THRESHOLD {
@@ -48,15 +70,15 @@ impl CaptureRefine {
         } else {
             new.iter().map(|s| (s.clamp(-1.0, 1.0) * 32768.0) as i16).collect()
         };
-        let (start, end) = self.stream.append(pcm, SAMPLE_RATE);
+        let (_, end) = self.stream.append(pcm, SAMPLE_RATE);
         self.stream.drained(end);
-        if let Some(id) = row {
-            self.rows.push((id, start, end));
-        }
     }
 
     pub(super) fn take(&mut self, track: CaptureTrack, generation: i64, now: f64, forced: bool) -> Option<RefineTask> {
         let (pcm_samples, offset_base_ms) = self.stream.take_window(forced)?;
+        // The next live chunk reuses these samples. If no row owns them yet, its
+        // refine window must still be able to hear them after this turn was flushed.
+        self.stream.watermark_ms = self.next_row_start_ms;
         if self.rows.is_empty() {
             return None;
         }

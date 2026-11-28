@@ -11,6 +11,10 @@ reasoning.
 
 ### Changed
 
+- Refining a microphone or standalone system-audio turn now keeps words that
+  start in the half-second overlap after a chunk with no transcript row. Run
+  `cargo setup` after `git pull`.
+
 - Microphone transcripts and system audio recorded outside a conference now
   show a preliminary line for each short chunk.
   After a pause, Recog recognizes the whole turn and corrects the lines together,

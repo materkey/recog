@@ -800,16 +800,85 @@ fn intermittent_speech_across_exactly_twenty_seconds_when_flushed_then_both_rows
     mic(&r).push(silence(10.5), T0);
     r.live.process_chunk(true).unwrap();
     for (i, phrase) in ["раз", "два"].iter().enumerate() {
-        let mut audio = silence(10.5);
+        let mut audio = silence(if i == 0 { 10.0 } else { 10.5 });
         for frame in audio.chunks_mut(16000) {
             frame[..1600].fill(0.25);
         }
         r.asr.says(phrase);
-        mic(&r).push(audio, T0 + 10.0 + i as f64 * 10.0);
+        mic(&r).push(audio, T0 + 10.0 + i as f64 * 9.5);
         r.live.process_chunk(true).unwrap();
     }
     assert!(worker.take_queued().is_none(), "the complete window still fits");
     r.live.before_meeting_switch();
     let task = worker.take_queued().unwrap();
-    assert_eq!(task.target.as_ref().unwrap().segments, [(1, 10500.0, 20500.0), (2, 20500.0, 30500.0)]);
+    assert_eq!(task.target.as_ref().unwrap().segments, [(1, 10000.0, 20000.0), (2, 20000.0, 30000.0)]);
+}
+
+#[test]
+fn rowless_microphone_chunk_when_the_next_phrase_starts_in_its_tail_then_refine_keeps_the_first_word() {
+    use recog_live::asr::Word;
+    use recog_live::refine::RefineResult;
+
+    let r = mic_rig();
+    r.storage();
+    let worker = queued_worker(&r);
+    // The live gate skips the quiet chunk, although a word starts in its last 250 ms.
+    let tail = vec![0.012; 4000];
+    let quiet = [silence(2.75), tail.clone()].concat();
+    mic(&r).push(quiet, T0);
+    r.live.process_chunk(true).unwrap();
+    assert!(r.rows().is_empty());
+
+    r.asr.says("первое второе");
+    mic(&r).push([silence(0.25), tail, speech(2.5)].concat(), T0 + 2.5);
+    r.live.process_chunk(true).unwrap();
+    r.live.before_meeting_switch();
+    let task = worker.take_queued().unwrap();
+    assert_eq!(task.offset_base_ms, 0.0);
+    let words = vec![
+        Word { text: "Первое".into(), start: 2760, end: 3040 },
+        Word { text: "второе.".into(), start: 3200, end: 3600 },
+    ];
+    r.live.apply_refine(&RefineResult { task, words, text: "Первое второе.".into() }).unwrap();
+    assert_eq!(text(&r.rows()[0], "text"), "Первое второе.");
+}
+
+#[test]
+fn long_silence_when_a_turn_is_refined_then_its_unclaimed_overlap_is_in_both_the_audio_and_the_row() {
+    let r = mic_rig();
+    r.storage();
+    let worker = queued_worker(&r);
+    let quiet = vec![0.003; 48000];
+    mic(&r).push(quiet, T0);
+    r.live.process_chunk(true).unwrap();
+    r.asr.says("начало");
+    mic(&r).push([vec![0.003; 8000], speech(2.5)].concat(), T0 + 2.5);
+    r.live.process_chunk(true).unwrap();
+    r.live.before_meeting_switch();
+    let task = worker.take_queued().unwrap();
+    assert_eq!(task.offset_base_ms, 2500.0);
+    assert_eq!(task.pcm_samples.len(), 48000);
+    assert!(task.pcm_samples[..8000].iter().all(|&s| s == 98));
+    assert_eq!(task.target.as_ref().unwrap().segments, [(1, 2500.0, 5500.0)]);
+}
+
+#[test]
+fn unclaimed_overlap_exceeds_the_window_when_storing_a_long_row_then_it_stays_final_and_owns_its_tail() {
+    let r = mic_rig();
+    r.storage();
+    let worker = queued_worker(&r);
+    mic(&r).push(silence(3.0), T0);
+    r.live.process_chunk(true).unwrap();
+    r.asr.says("длинная строка");
+    mic(&r).push(speech(20.25), T0 + 2.5);
+    r.live.process_chunk(true).unwrap();
+    r.asr.says("следующая строка");
+    mic(&r).push(speech(3.0), T0 + 22.25);
+    r.live.process_chunk(true).unwrap();
+    r.live.before_meeting_switch();
+    assert_eq!(field(&r.rows()[0], "refinable"), &Value::Null);
+    let task = worker.take_queued().unwrap();
+    assert_eq!(task.target.as_ref().unwrap().segments, [(2, 22750.0, 25250.0)]);
+    assert_eq!(task.offset_base_ms, 22750.0);
+    assert!(worker.take_queued().is_none());
 }
