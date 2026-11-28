@@ -1170,21 +1170,33 @@ impl Live {
         if let Some(next) = audio
             && let Some(stream) = self.capture_stream(&mut st, track, &storage, next.epoch)
         {
-            let new = stream.new_samples(&next.chunk);
-            if new.is_empty() {
-                return Ok(append_capture_row(&storage, row, false)?.unwrap_or(0));
-            }
-            if stream.would_clip_row(new.len()) {
-                self.offer_capture_window(stream, track, true);
-            }
-            let fits = new.len() <= (PCM_REFINE_WINDOW_S * f64::from(SAMPLE_RATE)) as usize;
-            let id = append_capture_row(&storage, row, fits)?;
-            stream.append(new, muted, id.filter(|_| fits));
-            self.offer_capture_window(stream, track, false);
-            Ok(id.unwrap_or(0))
+            self.append_capture_audio(stream, track, &next.chunk, muted, &storage, row)
         } else {
             Ok(append_capture_row(&storage, row, false)?.unwrap_or(0))
         }
+    }
+
+    fn append_capture_audio(
+        &self,
+        stream: &mut CaptureRefine,
+        track: CaptureTrack,
+        samples: &[f32],
+        muted: bool,
+        storage: &MeetingStorage,
+        row: Option<NewSegment>,
+    ) -> Result<i64, String> {
+        let new = stream.new_samples(samples);
+        if new.is_empty() {
+            return Ok(append_capture_row(storage, row, false)?.unwrap_or(0));
+        }
+        if stream.would_clip_row(new.len()) {
+            self.offer_capture_window(stream, track, true);
+        }
+        let fits = new.len() <= (PCM_REFINE_WINDOW_S * f64::from(SAMPLE_RATE)) as usize;
+        let id = append_capture_row(storage, row, fits)?;
+        stream.append(new, muted, id.filter(|_| fits));
+        self.offer_capture_window(stream, track, false);
+        Ok(id.unwrap_or(0))
     }
 
     fn capture_stream<'a>(
@@ -1567,15 +1579,28 @@ impl Live {
         if !self.is_current_recording(chunk_gen) {
             return Ok(());
         }
-        let text = if muted || rms < VAD_RMS_THRESHOLD { Ok(None) } else { self.chunk_text(is_mic, next, chunk_gen) };
-        let Ok(text) = text else {
-            self.hold_for_retry(is_mic, next, chunk_gen);
-            return Ok(());
-        };
-        if let Some(text) = text {
-            self.handle_chunk_text(route, &text, next, chunk_gen)?;
-        } else if let ChunkRoute::Capture(track) = route {
-            self.capture_segment(track, Some(next), muted, None, chunk_gen)?;
+        if muted || rms < VAD_RMS_THRESHOLD {
+            return self.capture_without_row(route, next, muted, chunk_gen);
+        }
+        match self.chunk_text(is_mic, next, chunk_gen) {
+            Ok(Some(text)) => self.handle_chunk_text(route, &text, next, chunk_gen),
+            Ok(None) => self.capture_without_row(route, next, false, chunk_gen),
+            Err(_) => {
+                self.hold_for_retry(is_mic, next, chunk_gen);
+                Ok(())
+            }
+        }
+    }
+
+    fn capture_without_row(
+        &self,
+        route: ChunkRoute,
+        next: &NextChunk,
+        muted: bool,
+        generation: i64,
+    ) -> Result<(), String> {
+        if let ChunkRoute::Capture(track) = route {
+            self.capture_segment(track, Some(next), muted, None, generation)?;
         }
         Ok(())
     }
