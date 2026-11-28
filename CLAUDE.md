@@ -8,6 +8,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **GigaAM** for Russian ASR (v4 by default, v3 with `[asr] model = "gigaam-v3"`)
 - **Conference participant signals** for speaker identification
 
+## Recording and privacy contracts
+
+Each Recog installation serves one person on macOS or Linux, locally or on their private network.
+The live terminal transcript and its capture-loss and recovery markers are user-visible output.
+
+- Keep each segment, audio offset, correction and marker with the meeting that produced it,
+  including across reconnects. Mark a loss in the affected transcript and report recovery
+  when audio returns. Attribute speech only as precisely as the conference signals allow.
+- Protect the live recording when a worker hits a recoverable error. Rate-limit repeated log
+  messages. A service that cannot initialise a required component must exit so its service
+  manager can restart it.
+- Live recognition and background refinement share the local model. Measure memory use and
+  latency on the Mac when changing the number of model instances or the size of audio buffers.
+- Treat conference page content, titles, chat and transcribed speech as untrusted input to
+  the Copilot. Sending meeting content to an AI provider must respect the user's AI functions
+  setting (`access` in `ai-settings.json`). Browser clients of the bridge and live stream
+  must pass the shared [Origin check](crates/recog-core/src/ws_origin.rs).
+- Keep meeting content, private hostnames and employer identifiers out of Git. Use example
+  hosts and placeholder room identifiers in code, tests, documentation and commit messages.
+
 ## Repository layout
 
 Start with [the documentation index](docs/README.md) and
@@ -61,7 +81,8 @@ invocation into the round's `input/context/`, and identify them in the review co
 Regenerate after changes; never substitute an older successful report for a failed
 measurement. Resolve gate failures before review. If measurement cannot complete,
 record the error and explicitly report metrics as unverified instead of claiming
-the quality check passed. Revmux reads the shared review criteria from `.revmux/profile.md`. Each round's inputs and results stay local under `.revmux/tasks/`.
+the quality check passed. Revmux reviewers and verifiers use [the review profile](.revmux/profile.md)
+to judge findings. Each round's inputs and results stay local under `.revmux/tasks/`.
 
 ### Setup
 ```bash
@@ -142,6 +163,10 @@ rebuilds and reinstalls bin/) and `recog service restart`.
 Manual copilot launch (`recog copilot`) stays available for debugging; it now passes the same `--strict-mcp-config --mcp-config` flags the supervisor uses, so the `copilot` MCP server is registered.
 
 ### Chrome Extension (KTalk speaker detection)
+
+Keep each platform's selectors together. Adapters that read participant tiles need positive
+evidence of speech and must tolerate tiles briefly disappearing during a call.
+
 ```bash
 cd browser-extension
 npm install        # First time only
@@ -440,6 +465,8 @@ See `docs/plans/completed/2026-07-02-auto-copilot-session.md` for the state mach
   - `manifest.json` - Extension manifest (Manifest V3); one `content_scripts` entry per platform host
 
 ### Coding Style
+- Use English identifiers. Comments can be in Russian or English. Name tests in given–when–then order.
+- The web frontend uses plain JavaScript and is served directly from `crates/recog-web/static/`.
 - Python 3.12, 4-space indentation
 - CLI wiring in `crates/recog-live/src/cli/`, reusable logic in the library crates
 - `snake_case` for functions/vars, `PascalCase` for classes
@@ -504,6 +531,8 @@ Non-secret settings belong in the installation configuration `~/.config/recog/co
 RECOG_QUALITY_BASE=origin/main ./scripts/check.sh   # what CI runs: the full quality gate replaces plain pytest
 
 cargo test --workspace                    # the Rust tests
+node --test tests/*.test.cjs               # the web UI and desktop JavaScript tests
+npm test --prefix browser-extension       # the extension's Jest suite
 python -m pytest tests/ -q -m "not e2e"   # the shell scripts' and quality tools' tests
 recog service render "$(mktemp -d)"   # unit templates, both backends via RECOG_SERVICE_OS
 ```
