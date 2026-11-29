@@ -34,6 +34,7 @@ fn installed_services_when_restarted_or_stopped_then_readiness_and_cleanup_follo
         let run = |args: &[&str], skip: bool| {
             Command::new(&recog)
                 .env_clear()
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
                 .env("HOME", &home)
                 .env("PATH", &bin)
                 .env("TEST_LOG", &log)

@@ -78,6 +78,7 @@ fn checkout_when_setup_runs_then_build_is_handed_off_and_no_services_flag_preser
     let run = |args: &[&str]| {
         Command::new(release.join("recog"))
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", &home)
             .env("RECOG_REPO_DIR", &root)
             .env("TEST_TARGET", release.parent().unwrap())
@@ -121,6 +122,7 @@ fn active_conference_when_updating_or_installing_then_checkout_and_binaries_stay
         let result = Command::new(&program)
             .arg(action)
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", dir.path())
             .env("PATH", &bin)
             .env("RECOG_REPO_DIR", &root)

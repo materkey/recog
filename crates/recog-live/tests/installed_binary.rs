@@ -23,6 +23,7 @@ fn run(program: &Path, home: &Path, args: &[&str]) -> (String, String, i32) {
     let output = Command::new(program)
         .args(args)
         .env_clear()
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
         .env("RECOG_CONFIG_FILE", home.join("none.toml"))

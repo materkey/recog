@@ -91,6 +91,7 @@ exit 1
             .args(args)
             .current_dir(t)
             .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
             .env("HOME", t.join("home"))
             .env("PATH", &self.tools)
             .env("LOG", t.join("calls"))
