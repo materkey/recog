@@ -256,13 +256,18 @@ pub fn find_or_build_app(
         return Ok(app.to_path_buf());
     }
     if toolchain.which("swiftc").is_none() {
-        return built.then(|| app.to_path_buf()).ok_or_else(|| {
-            BuildError(format!("swiftc not found — cannot build {} (xcode-select --install)", file_name(app)))
-        });
+        return without_compiler(app, built);
     }
     build(app, source)?;
     std::fs::write(stamp, digest).map_err(|e| BuildError(format!("cannot write {}: {e}", stamp.display())))?;
     Ok(app.to_path_buf())
+}
+
+/// A stale application is kept; with none built, the missing compiler is the error.
+fn without_compiler(app: &Path, built: bool) -> Result<PathBuf, BuildError> {
+    built.then(|| app.to_path_buf()).ok_or_else(|| {
+        BuildError(format!("swiftc not found — cannot build {} (xcode-select --install)", file_name(app)))
+    })
 }
 
 /// The helper application under `repo_root`; built when missing or when its source

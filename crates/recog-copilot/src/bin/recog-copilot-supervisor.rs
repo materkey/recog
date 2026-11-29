@@ -72,12 +72,25 @@ fn run(args: Args) -> Result<(), String> {
     let repo_root = cli::repo_root(args.repo_root)?;
     let settings = config::load(&repo_root, Env::from_process())?;
     if args.foreground {
-        let ai = AiSettingsFile::new(&settings.data_dir, settings.legacy);
-        let argv = tmux::claude_arguments(&ai, &settings.mcp_url).map_err(|error| error.to_string())?;
-        let error = std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(&repo_root).exec();
-        return Err(format!("cannot run Claude Code: {error}"));
+        return Err(foreground(&repo_root, settings));
     }
-    let supervisor = build(&args.bridge_url, &repo_root, &settings);
+    supervise(&args.bridge_url, &repo_root, &settings)
+}
+
+/// Claude Code in this terminal, as a session would run it; returns only on failure.
+fn foreground(repo_root: &Path, settings: config::Settings) -> String {
+    let ai = AiSettingsFile::new(&settings.data_dir, settings.legacy);
+    tmux::claude_arguments(&ai, &settings.mcp_url)
+        .map_or_else(|error| error.to_string(), |argv| exec_claude(repo_root, &argv))
+}
+
+fn exec_claude(repo_root: &Path, argv: &[String]) -> String {
+    let error = std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(repo_root).exec();
+    format!("cannot run Claude Code: {error}")
+}
+
+fn supervise(bridge_url: &str, repo_root: &Path, settings: &config::Settings) -> Result<(), String> {
+    let supervisor = build(bridge_url, repo_root, settings);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
