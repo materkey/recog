@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>try { const s = localStorage.getItem("color-scheme"); if (s === "light" || s === "dark") document.querySelector('meta[name="color-scheme"]').content = s; } catch {}</script>
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf9f6">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161917">
+  <meta name="description" content="Recog transcribes calls in Russian and labels each line with a name from the meeting. For macOS and Linux.">
+  <title>Recog — transcripts of meetings in Russian</title>
+  <link rel="canonical" href="https://recog.vkkovalev.work/en/">
+  <link rel="alternate" hreflang="ru" href="https://recog.vkkovalev.work/">
+  <link rel="alternate" hreflang="en" href="https://recog.vkkovalev.work/en/">
+  <link rel="alternate" hreflang="x-default" href="https://recog.vkkovalev.work/">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../site.css">
+  <script src="../copy-command.js" defer></script>
+  <script src="../theme.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="masthead wrap">
+    <a class="wordmark" href="#top" aria-label="Recog, back to top"><img src="../favicon.svg" width="28" height="28" alt="">recog</a>
+    <nav aria-label="Main">
+      <a href="#how">How it works</a>
+      <a href="#install">Install</a>
+      <a class="repo-link" href="https://github.com/materkey/recog">GitHub <span aria-hidden="true">↗</span></a>
+      <a href="../" hreflang="ru" lang="ru">Русский</a>
+    </nav>
+    <button class="theme-toggle" type="button" hidden>
+      <span class="if-light"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg><span class="visually-hidden">Switch to dark theme</span></span>
+      <span class="if-dark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><span class="visually-hidden">Switch to light theme</span></span>
+    </button>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="intro">
+        <h1 id="hero-title">Who said what<br>in the meeting</h1>
+        <p>Read the transcript while the call is going on. Recog recognizes Russian speech and labels each line with a name from the conference.</p>
+        <div class="actions">
+          <a class="download" href="https://github.com/materkey/recog/releases/latest/download/Recog-macOS-arm64.dmg">Download for Mac <span aria-hidden="true">↓</span></a>
+          <a href="#linux">For Linux</a>
+        </div>
+        <small>macOS 13 or later · Apple Silicon · The interface is in Russian</small>
+      </div>
+      <figure class="transcript">
+        <picture>
+          <source media="(max-width: 480px)" srcset="../images/transcript-mobile.webp" width="656" height="856">
+          <img src="../images/transcript.webp" width="1280" height="840" fetchpriority="high" alt="A transcript excerpt in Russian. At 10:12:05 Vera asks when the hall opens. At 10:12:12 Misha answers that it opens at ten.">
+        </picture>
+        <figcaption><span>Meeting “Preparing the photo exhibition”</span><a href="../images/meeting.webp">Open in full <span aria-hidden="true">↗</span></a></figcaption>
+      </figure>
+    </section>
+
+    <section class="how wrap" id="how" aria-labelledby="how-title">
+      <h2 id="how-title">How Recog works</h2>
+      <p class="platforms">For calls in KTalk, Jitsi, Google Meet and Zoom.</p>
+      <div class="flow">
+        <div class="inputs">
+          <div class="input"><strong>Microphone and call audio</strong><span>Your voice and the voices of the others</span></div>
+          <div class="input"><strong>Participant names</strong><span>From the conference and your profile</span></div>
+        </div>
+        <span class="connector merge" aria-hidden="true"><i></i></span>
+        <div class="processor">
+          <h3><img src="../favicon.svg" width="25" height="25" alt="">Recog</h3>
+          <p>The GigaAM model turns speech into text. Recog matches each line with the person who spoke.</p>
+        </div>
+        <span class="connector" aria-hidden="true"><i></i></span>
+        <div class="output">
+          <h3>Meeting transcript</h3>
+          <p>Every line has a name and a time. After the call you can search for a phrase and copy it.</p>
+        </div>
+      </div>
+      <p class="recording">By default, recognition runs on your computer. Recording starts when you join a meeting and stops when you leave it. Tell the participants that you are recording.</p>
+    </section>
+
+    <section class="how wrap" id="copilot" aria-labelledby="copilot-title">
+      <h2 id="copilot-title">Hints during the call</h2>
+      <div class="flow agent-flow">
+        <div class="input">
+          <h3>The call is on</h3>
+          <p>Vera: “We still need to print the captions for the photos.”<br>Misha: “Yes, definitely.”</p>
+        </div>
+        <span class="connector" aria-hidden="true"><i></i></span>
+        <div class="processor">
+          <h3>Copilot</h3>
+          <p>Claude Code or Codex reads the transcript as the meeting goes and writes when there is a reason: someone addressed you by name, a task has no owner or deadline, the participants missed a risk.</p>
+        </div>
+        <span class="connector" aria-hidden="true"><i></i></span>
+        <div class="output">
+          <h3>A hint on the call page</h3>
+          <blockquote>“Nobody has taken on the photo captions, and there is no deadline.”</blockquote>
+          <p>You can ask Copilot questions yourself in the same chat.</p>
+        </div>
+      </div>
+      <p class="recording">Copilot sends the transcript to Claude Code or Codex under your subscription. It starts at every meeting when the AI functions setting is <span lang="ru">«По кнопке и после каждой встречи»</span> (on request and after every meeting), and it needs tmux. When to give hints is set in <span lang="ru">«Промпты и модели»</span> (prompts and models).</p>
+    </section>
+
+    <section class="how wrap" id="agent" aria-labelledby="agent-title">
+      <h2 id="agent-title">Ask an agent about past meetings</h2>
+      <div class="flow agent-flow">
+        <div class="input">
+          <h3>Your question</h3>
+          <p>“Who has the keys to the exhibition hall?”</p>
+        </div>
+        <span class="connector" aria-hidden="true"><i></i></span>
+        <div class="processor">
+          <h3>Search across meetings</h3>
+          <p>With the skill that comes with Recog, a Claude Code or Codex agent searches saved transcripts by words, dates and participants.</p>
+        </div>
+        <span class="connector" aria-hidden="true"><i></i></span>
+        <div class="output">
+          <h3>Misha has the keys</h3>
+          <blockquote>“At ten. I have the keys, I’ll meet you at the entrance.”</blockquote>
+          <a class="quote-source" href="../images/meeting.webp">“Preparing the photo exhibition” · 10:12:12</a>
+        </div>
+      </div>
+      <details class="skill-help">
+        <summary>Install the skill for Claude Code and Codex</summary>
+        <div class="install-command">
+          <code>npx -y skills add materkey/recog@recog-meetings -g -a claude-code codex -y</code>
+          <button type="button" aria-live="polite" hidden>Copy</button>
+        </div>
+        <p>Open a new Claude Code or Codex session in any folder and ask about a meeting. The installation needs Node.js with <code>npx</code>, and the meeting search needs <code>uv</code>.</p>
+      </details>
+    </section>
+
+    <section class="installation wrap" id="install" aria-labelledby="install-title">
+      <h2 id="install-title">Installation</h2>
+      <div class="install-grid">
+        <div class="install-copy">
+          <h3>Mac with Apple Silicon</h3>
+          <ol>
+            <li><a href="https://github.com/materkey/recog/releases/latest/download/Recog-macOS-arm64.dmg">Download the Mac disk image</a> and drag Recog to Applications.</li>
+            <li>Open Recog, start the setup and allow access to the microphone and system audio.</li>
+            <li>Click <span lang="ru">«Открыть встречи»</span> (open meetings), and the transcripts open in your browser.</li>
+          </ol>
+          <details>
+            <summary>If macOS blocks the app</summary>
+            <p>After the first attempt to open Recog, go to System Settings → Privacy &amp; Security. Next to Recog, click “Open Anyway”.</p>
+          </details>
+          <details id="chrome">
+            <summary>Chrome extension for calls</summary>
+            <p>In <code>chrome://extensions</code>, turn on “Developer mode”. Click “Load unpacked” and choose the folder that Recog shows.</p>
+          </details>
+          <details>
+            <summary>Linux x86-64</summary>
+            <p id="linux">Ubuntu 24.04+, Debian 13+, Arch Linux and Manjaro. Run this in a terminal as your own user:</p>
+            <div class="install-command">
+              <code>curl -fsSL https://recog.vkkovalev.work/install.sh | sh</code>
+              <button type="button" aria-live="polite" hidden>Copy</button>
+            </div>
+            <p>The command adds the Recog repository to apt or pacman, installs the package and sets it up. At the end the transcripts open in your browser. Later, open them with the “Recog” item in the applications menu.</p>
+            <p>Recog is updated with the rest of the system: <code>sudo apt upgrade</code> or <code>sudo pacman -Syu</code>. <a href="https://github.com/materkey/recog#linux-x86-64">Installing without the script, and removal (in Russian)</a></p>
+          </details>
+          <details>
+            <summary>Address of the meetings page</summary>
+            <p>The meetings page runs on your computer at <a href="http://127.0.0.1:9080">127.0.0.1:9080</a>. Other devices cannot open it.</p>
+          </details>
+          <a class="more" href="https://github.com/materkey/recog#установка">Homebrew and other ways to install (in Russian) <span aria-hidden="true">↗</span></a>
+        </div>
+        <figure class="permissions">
+          <a href="../images/permissions.webp" aria-label="Enlarge the screenshot of the Recog permissions window"><img src="../images/permissions.webp" width="1136" height="1010" loading="lazy" alt="The Recog permissions window on a Mac, in Russian. Microphone access is granted. System audio has a button that opens the system settings."></a>
+          <figcaption>The permissions window in macOS</figcaption>
+        </figure>
+      </div>
+    </section>
+  </main>
+  <footer class="footer wrap">
+    <a href="https://github.com/materkey/recog">Source code on GitHub <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>

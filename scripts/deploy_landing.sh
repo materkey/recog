@@ -32,7 +32,7 @@ ln -sfn "releases/$id" current.new
 mv -T current.new current
 echo "current -> $(readlink current)"
 REMOTE
-for file in index.html install.sh recog.asc site.css; do
+for file in index.html en/index.html install.sh recog.asc site.css; do
     if ! git show "$tag:deploy/landing/$file" | cmp -s - <(curl -qfsSL "$site/$file"); then
         echo "$site/$file differs from $tag" >&2
         exit 1
