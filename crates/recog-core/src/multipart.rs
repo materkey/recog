@@ -75,6 +75,7 @@ mod tests {
     fn a_file_name_with_quotes_and_controls_when_formatted_then_httpx_escaping() {
         // given / when / then
         assert_eq!(form_param("filename", "a\"b\\c\nd\u{1b}.wav"), "filename=\"a%22b\\\\c%0Ad\u{1b}.wav\"");
+        assert_eq!(form_param("name", "\u{0}\u{1f} \u{7f}"), "name=\"%00%1F \u{7f}\"");
     }
 
     #[test]
@@ -95,8 +96,9 @@ mod tests {
     fn two_boundaries_when_made_then_32_hex_digits_each_and_different() {
         // given / when
         let (first, second) = (boundary(), boundary());
-        // then
+        // then: 16 random bytes, so no two halves of 8 alike either
         assert!(first.len() == 32 && first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
         assert_ne!(first, second);
+        assert_ne!(first[..16], first[16..]);
     }
 }

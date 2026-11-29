@@ -193,15 +193,20 @@ mod tests {
 
     #[test]
     fn numbers_and_words_when_read_as_bool_then_coerced_or_refused_as_pydantic_does() {
-        // given / when / then
+        // given / when / then: each answer is pydantic 2.13.3's TypeAdapter(bool)
+        assert_eq!(lax_bool(&Value::Int(0)), Ok(false));
         assert_eq!(lax_bool(&Value::Int(1)), Ok(true));
         assert_eq!(lax_bool(&Value::Int(-1)), Err(BOOL_PARSING));
         assert_eq!(lax_bool(&Value::Int(1 << 70)), Err(BOOL_TYPE));
         assert_eq!(lax_bool(&Value::Float(0.0)), Ok(false));
+        assert_eq!(lax_bool(&Value::Float(1.0)), Ok(true));
+        assert_eq!(lax_bool(&Value::Float(9_223_372_036_854_774_784.0)), Err(BOOL_PARSING));
+        assert_eq!(lax_bool(&Value::Float(-9_223_372_036_854_775_808.0)), Err(BOOL_TYPE));
         assert_eq!(lax_bool(&Value::Float(2.0)), Err(BOOL_PARSING));
         assert_eq!(lax_bool(&Value::Float(0.5)), Err(BOOL_TYPE));
         assert_eq!(lax_bool(&Value::Float(1e300)), Err(BOOL_TYPE));
         assert_eq!(lax_bool(&Value::from("Yes")), Ok(true));
+        assert_eq!(lax_bool(&Value::from("OFF")), Ok(false));
         assert_eq!(lax_bool(&Value::from(" yes")), Err(BOOL_PARSING));
         assert_eq!(lax_bool(&Value::Array(Vec::new())), Err(BOOL_TYPE));
     }
