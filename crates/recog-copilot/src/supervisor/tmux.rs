@@ -10,7 +10,6 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -134,13 +133,7 @@ pub fn session_manager_for(os: &str, found: impl Fn(&str) -> bool) -> bool {
     os == "linux" && found("systemd-run")
 }
 
-/// `shutil.which(name)`: an executable file on PATH.
-pub fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
-}
+pub use recog_core::paths::which;
 
 const DISABLED: &str = "Copilot выключен в настройках.";
 

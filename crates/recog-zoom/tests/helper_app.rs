@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use common::{RUSSIAN, meeting, participants, tile, zoom_app};
 use recog_zoom::helper_app::{
     CommandOutcome, HELPER_SOURCE, HELPER_STAMP, PlistValue, Toolchain, build_app, find_or_build_app,
-    find_or_build_helper, helper_info, info_plist, which,
+    find_or_build_helper, helper_info, info_plist,
 };
 use recog_zoom::log::Logger;
 use recog_zoom::run::{Options, RunError, prepare};
@@ -333,34 +333,4 @@ fn given_no_helper_and_no_compiler_when_prepared_then_the_build_error_ends_the_r
         .unwrap();
 
     assert_eq!(error.to_string(), "swiftc not found — cannot build RecogZoomHelper.app (xcode-select --install)");
-}
-
-fn tool_file(directory: &Path, mode: u32) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(directory).unwrap();
-    let path = directory.join("tool");
-    std::fs::write(&path, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-    path
-}
-
-#[test]
-fn given_path_directories_when_a_tool_is_looked_up_then_the_first_executable_file_wins() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(root.path().join("a/tool")).unwrap(); // a directory, not a tool
-    tool_file(&root.path().join("b"), 0o644); // not executable
-    let found = tool_file(&root.path().join("c"), 0o755);
-    tool_file(&root.path().join("d"), 0o755);
-    let dir = |name: &str| root.path().join(name).display().to_string();
-    // The empty entry is the current directory, which holds no `tool`.
-    let path = OsString::from(format!("{}:{}::{}:{}", dir("a"), dir("b"), dir("c"), dir("d")));
-
-    assert_eq!(which("tool", Some(&path)), Some(found));
-    assert_eq!(which("absent-tool", Some(&path)), None);
-}
-
-#[test]
-fn given_no_path_when_a_tool_is_looked_up_then_bin_and_usr_bin_are_searched() {
-    assert_eq!(which("sh", None), Some(PathBuf::from("/bin/sh")));
-    assert_eq!(which("recog-no-such-tool", None), None);
 }

@@ -1894,6 +1894,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "md-5",
+ "rustix",
  "serde_json",
  "tempfile",
  "toml 0.8.23",

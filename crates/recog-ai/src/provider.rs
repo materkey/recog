@@ -99,28 +99,9 @@ fn is_executable(path: &Path) -> bool {
     rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
-/// `shutil.which(name)`: the first `PATH` entry (an empty one is the working directory)
-/// holding an executable that is not a directory.
+/// `shutil.which(name)` with the environment's `PATH`.
 pub fn which(name: &str, env: &CliEnv) -> Option<PathBuf> {
-    // `os.confstr("CS_PATH")` when PATH is unset.
-    let default_path: &[u8] =
-        if cfg!(target_os = "macos") { b"/usr/bin:/bin:/usr/sbin:/sbin" } else { b"/bin:/usr/bin" };
-    let path = env.get("PATH").map_or(default_path, OsStr::as_bytes);
-    if path.is_empty() {
-        return None;
-    }
-    let mut seen: Vec<&[u8]> = Vec::new();
-    for dir in path.split(|byte| *byte == b':') {
-        if seen.contains(&dir) {
-            continue;
-        }
-        seen.push(dir);
-        let candidate = Path::new(OsStr::from_bytes(dir)).join(name);
-        if candidate.exists() && is_executable(&candidate) && !candidate.is_dir() {
-            return Some(candidate);
-        }
-    }
-    None
+    recog_core::paths::which_in(name, env.get("PATH"))
 }
 
 /// `version_key`: `(major, minor, patch)` of an nvm directory name, `(0, 0, 0)` for

@@ -47,11 +47,7 @@ pub struct OsToolchain;
 
 impl Toolchain for OsToolchain {
     fn which(&self, name: &str) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| {
-            use std::os::unix::fs::PermissionsExt as _;
-            candidate.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        recog_core::paths::which(name)
     }
 
     fn run(&self, argv: &[String]) -> (i32, String) {

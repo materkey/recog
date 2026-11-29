@@ -60,26 +60,13 @@ pub struct SystemToolchain;
 
 impl Toolchain for SystemToolchain {
     fn which(&self, name: &str) -> Option<PathBuf> {
-        which(name, std::env::var_os("PATH").as_deref())
+        recog_core::paths::which(name)
     }
 
     fn run(&self, command: &[OsString]) -> std::io::Result<CommandOutcome> {
         let output = std::process::Command::new(&command[0]).args(&command[1..]).output()?;
         Ok(CommandOutcome { success: output.status.success(), stderr: String::from_utf8_lossy(&output.stderr).into() })
     }
-}
-
-/// `shutil.which`: an executable file in one of the `PATH` directories (`/bin:/usr/bin`
-/// without `PATH`, the current directory for an empty entry).
-pub fn which(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let path = path.map_or_else(|| OsString::from("/bin:/usr/bin"), OsString::from);
-    std::env::split_paths(&path).find_map(|directory| {
-        let directory = if directory.as_os_str().is_empty() { PathBuf::from(".") } else { directory };
-        let candidate = directory.join(name);
-        let metadata = std::fs::metadata(&candidate).ok()?;
-        (!metadata.is_dir() && metadata.permissions().mode() & 0o111 != 0).then_some(candidate)
-    })
 }
 
 /// The helper's `Info.plist` entries, sorted by key as `plistlib` writes them.

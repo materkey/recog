@@ -80,11 +80,6 @@ pub fn legacy_mic_name(environ: &Environ) -> String {
         .unwrap_or_else(|| DEFAULT_MIC_SPEAKER_NAME.to_owned())
 }
 
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
-}
-
 fn data_dir(repo_root: &Path, environ: &Environ) -> Result<PathBuf, String> {
     recog_core::data_dir::get_data_dir(repo_root, environ, &mut |warning| eprintln!("{warning}"))
         .map_err(|e| e.to_string())
@@ -268,7 +263,7 @@ fn live_command(args: &LiveArgs, config: &InstallConfig, environ: &Environ, repo
         print_devices(&devices);
         return Ok(());
     }
-    let audio = resolve_audio(args, &devices, platform, &which)?;
+    let audio = resolve_audio(args, &devices, platform, &recog_core::paths::which)?;
     let log = Logger::stderr();
     let settings = CaptureSettings { repo_root, config, platform, log: log.clone() };
     let (mic_capture, system_capture) = build_captures(&audio.capture_backend, &audio.mic, &settings)?;

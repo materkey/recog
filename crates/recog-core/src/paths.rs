@@ -1,10 +1,12 @@
-//! What the ported modules take from `pathlib` and `os`: path normalisation as
-//! `Path(text)` does it, `expanduser`, `resolve()` without `strict`, `mkdir` with a
-//! mode on the last directory only, atomic writes, and `str(OSError)`.
+//! What the ported modules take from `pathlib`, `os` and `shutil`: path normalisation
+//! as `Path(text)` does it, `expanduser`, `resolve()` without `strict`, `mkdir` with a
+//! mode on the last directory only, atomic writes, `str(OSError)` and `shutil.which`.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 
@@ -151,9 +153,72 @@ pub fn os_error_message(error: &io::Error, path: &Path) -> String {
     }
 }
 
+/// `shutil.which(name)`: the process's `PATH`.
+#[must_use]
+pub fn which(name: &str) -> Option<PathBuf> {
+    which_in(name, std::env::var_os("PATH").as_deref())
+}
+
+/// `shutil.which(name, path=path)`: the first directory of `path` (an empty entry is
+/// the working directory) holding something executable by this process that is not a
+/// directory, or of `os.confstr("CS_PATH")` when `path` is `None`.
+#[must_use]
+pub fn which_in(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
+    let default_path: &[u8] =
+        if cfg!(target_os = "macos") { b"/usr/bin:/bin:/usr/sbin:/sbin" } else { b"/bin:/usr/bin" };
+    let path = path.map_or(default_path, OsStr::as_bytes);
+    if path.is_empty() {
+        return None;
+    }
+    let mut seen: Vec<&[u8]> = Vec::new();
+    for dir in path.split(|byte| *byte == b':') {
+        if seen.contains(&dir) {
+            continue;
+        }
+        seen.push(dir);
+        let candidate = Path::new(OsStr::from_bytes(dir)).join(name);
+        if rustix::fs::access(&candidate, rustix::fs::Access::EXEC_OK).is_ok() && !candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tool_file(directory: &Path, mode: u32) -> PathBuf {
+        fs::create_dir_all(directory).unwrap();
+        let path = directory.join("tool");
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[test]
+    fn path_directories_when_a_tool_is_looked_up_then_the_first_executable_file_wins() {
+        // given
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("a/tool")).unwrap(); // a directory, not a tool
+        tool_file(&root.path().join("b"), 0o644); // not executable
+        let found = tool_file(&root.path().join("c"), 0o755);
+        tool_file(&root.path().join("d"), 0o755);
+        let dir = |name: &str| root.path().join(name).display().to_string();
+        // The empty entry is the current directory, which holds no `tool`.
+        let path = std::ffi::OsString::from(format!("{}:{}::{}:{}", dir("a"), dir("b"), dir("c"), dir("d")));
+        // when / then
+        assert_eq!(which_in("tool", Some(&path)), Some(found));
+        assert_eq!(which_in("absent-tool", Some(&path)), None);
+    }
+
+    #[test]
+    fn no_path_or_an_empty_one_when_a_tool_is_looked_up_then_the_system_default_or_nothing() {
+        // given / when / then: os.confstr("CS_PATH") without PATH; nothing with PATH=""
+        assert_eq!(which_in("sh", None), Some(PathBuf::from("/bin/sh")));
+        assert_eq!(which_in("recog-no-such-tool", None), None);
+        assert_eq!(which_in("sh", Some(std::ffi::OsStr::new(""))), None);
+    }
 
     #[test]
     fn path_text_normalizes_like_pathlib() {
