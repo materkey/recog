@@ -81,10 +81,11 @@ run also builds the dependencies with instrumentation.
 
 ## Policy
 
-- A new function fails when CRAP is **greater than 10**.
-- An existing function fails when its new CRAP is **greater than 10** and its
-  increase is **greater than 1**. Exactly 10 or exactly +1 is allowed. Smaller
-  increases remain visible in the report.
+- Any function, new or existing, fails when its CRAP is **greater than 10**;
+  exactly 10 is allowed, and increases below the ceiling remain visible in the
+  report. The baseline does not excuse a function over it: an earlier tolerance
+  of +1 for existing functions let a score climb past 10 in steps below 1, and
+  a baseline over 10 kept the function passing.
 - New Ruff lint findings fail. Existing findings survive only on unchanged
   source lines with the same diagnostic, column and rule; moving a line does not
   erase its history. Formatting changes are required on changed/new lines;
@@ -110,8 +111,7 @@ run also builds the dependencies with instrumentation.
   10**, and its mass is that complexity times the square root of its lines.
   A new complex function fails, and so does an existing one whose mass grew
   (it became more complex or longer) in either measure; one that shrinks or
-  drops to 10 passes. The measure is static, so there is no tolerance as for
-  CRAP. A function that is complex only cognitively (deep nesting) fails here
+  drops to 10 passes. A function that is complex only cognitively (deep nesting) fails here
   even when its CRAP passes. Complexity comes from crapkit, as for CRAP.
 - SCB's repository-wide verbosity, erosion and cognitive erosion ratios and
   source LOC stay informational: a ratio also rises when simple code is

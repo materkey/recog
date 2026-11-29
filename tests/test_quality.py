@@ -30,17 +30,23 @@ def scored(name="f()", value=15):
 @pytest.mark.parametrize(
     ("old", "new", "fails"),
     [
-        (10, 11, False),
-        (10, 11.001, True),
-        (12, 13.001, True),
-        (30, 31, False),
-        (30, 31.001, True),
+        (9.5, 10, False),
+        (9.5, 10.001, True),
+        (10.5, 10.6, True),
+        (30, 30, True),
+        (40, 30, True),
         (40, 10, False),
-        (40, 30, False),
     ],
 )
-def test_existing_score_when_compared_then_absolute_delta_and_ceiling_apply(old, new, fails):
+def test_existing_score_when_compared_then_the_ceiling_applies_whatever_the_baseline(
+    old, new, fails
+):
     assert bool(policy.crap_regressions([scored(value=old)], [scored(value=new)])) == fails
+
+
+def test_existing_score_over_the_ceiling_when_reported_then_baseline_and_delta_are_kept():
+    [failure] = policy.crap_regressions([scored(value=12)], [scored(value=11)])
+    assert (failure["baseline"], failure["head"], failure["delta"]) == (12, 11, -1)
 
 
 @pytest.mark.parametrize(("score", "fails"), [(10, False), (10.001, True)])
@@ -319,7 +325,7 @@ def test_real_baseline_when_head_moves_a_file_then_its_functions_are_not_new(
 ):
     """given: a baseline with an uncovered function over the ceiling in a module's file
     when: the head renames that file
-    then: the function is the baseline's own, not a new one, and the gate passes"""
+    then: the function is the baseline's own, not a new one (it still fails the ceiling)"""
     monkeypatch.setattr(quality, "ROOT", repository)
     monkeypatch.setattr(quality, "versions", lambda: {})
     arms = "".join(
@@ -334,13 +340,16 @@ def test_real_baseline_when_head_moves_a_file_then_its_functions_are_not_new(
     quality.git(repository, "mv", "crates/demo/src/heavy.rs", "crates/demo/src/weighty.rs")
     library.write_text(library.read_text().replace("pub mod heavy;", "pub mod weighty;"))
     output = tmp_path / "reports"
-    assert quality.main(["--base", "HEAD", "--output", str(output)]) == 0
+    assert quality.main(["--base", "HEAD", "--output", str(output)]) == 1
     result = json.loads(next(output.glob("run-*/report.json")).read_text())
-    assert result["status"] == "pass", result
+    assert result["status"] == "fail", result
     assert {row["path"] for row in result["baseline"]["functions"]} == {
         "crates/demo/src/lib.rs",
         "crates/demo/src/weighty.rs",
     }
+    [failure] = [row for row in result["failures"] if row["kind"] == "crap"]
+    assert failure["function"].startswith("crates/demo/src/weighty.rs::uncovered")
+    assert failure["baseline"] == failure["head"], failure
 
 
 @needs_rust_tools

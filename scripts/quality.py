@@ -594,7 +594,7 @@ def report(output, data):
         for metric in ("total_loc", "verbosity", "erosion", "cog_erosion"):
             delta = data["head"]["scb"][metric] - data["baseline"]["scb"][metric]
             lines.append(f"- {metric}: {delta:+.4f}")
-        lines.extend(["", "CRAP increases (including changes within the +1 tolerance):", ""])
+        lines.extend(["", "CRAP increases (including those that stay within the ceiling):", ""])
         changes = sorted(
             (
                 (row["crap"] - old[key]["crap"], key)

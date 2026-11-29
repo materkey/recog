@@ -34,12 +34,18 @@ def score_index(rows):
 
 
 def crap_regressions(baseline, head):
+    """Every head function over the ceiling, whatever its baseline score.
+
+    The baseline only gives the delta in the report. A tolerance for existing
+    functions let a score climb past the ceiling in steps below it, and a baseline
+    already over it, as after a failed run, kept every such function passing.
+    """
     previous, current = score_index(baseline), score_index(head)
     failures = []
     for key, row in current.items():
         old = previous.get(key)
         delta = row["crap"] - old["crap"] if old else None
-        if row["crap"] > CRAP_CEILING and (old is None or delta > 1):
+        if row["crap"] > CRAP_CEILING:
             failures.append(
                 {
                     "kind": "crap",
