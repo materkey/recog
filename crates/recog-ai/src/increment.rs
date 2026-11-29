@@ -121,6 +121,26 @@ fn version_from_filename(name: &str) -> Option<i64> {
     name.strip_prefix('v')?.strip_suffix("_meta.json")?.parse().ok()
 }
 
+/// The placeholder meta that claims `version` for the segments `start..=end` while the
+/// increment is generated.
+fn generating_meta(
+    version: i64,
+    prompt_id: &str,
+    participant_id: Option<&str>,
+    participant_name: &str,
+    (start, end): (i128, i128),
+) -> Value {
+    json::object([
+        ("version", Value::from(version)),
+        ("prompt_id", Value::from(prompt_id)),
+        ("participant_id", participant_id.map_or(Value::Null, Value::from)),
+        ("participant_name", Value::from(participant_name)),
+        ("status", Value::from("generating")),
+        ("generated_at", Value::from(timestamp::utc_now_isoformat())),
+        ("segment_range", Value::Array(vec![Value::Int(start), Value::Int(end)])),
+    ])
+}
+
 /// `json.dumps(data, ensure_ascii=False, indent=2) + "\n"`.
 fn save_json(path: &Path, data: &Value) -> std::io::Result<()> {
     std::fs::write(path, pyjson::dumps(data, Some(2)) + "\n")
@@ -576,26 +596,35 @@ impl IncrementGenerator {
         let dir = self.increments_dir(meeting_id, prompt_id);
         std::fs::create_dir_all(&dir)?;
         for _ in 0..5 {
-            let (version, last_segment) = self.next_version(meeting_id, prompt_id, participant_id)?;
-            let delta = delta_after(segments, last_segment.filter(|_| !force))?;
-            if delta.is_empty() {
+            let Some(claim) = self.unclaimed(meeting_id, prompt_id, segments, participant_id, force)? else {
                 return Ok(None);
-            }
-            let (start, end) = id_span(&delta)?;
-            let placeholder = json::object([
-                ("version", Value::from(version)),
-                ("prompt_id", Value::from(prompt_id)),
-                ("participant_id", participant_id.map_or(Value::Null, Value::from)),
-                ("participant_name", Value::from(participant_name)),
-                ("status", Value::from("generating")),
-                ("generated_at", Value::from(timestamp::utc_now_isoformat())),
-                ("segment_range", Value::Array(vec![Value::Int(start), Value::Int(end)])),
-            ]);
-            if create_new_json(&dir.join(format!("v{version}_meta.json")), &placeholder)? {
-                return Ok(Some(Claim { version, delta, start, end }));
+            };
+            let placeholder =
+                generating_meta(claim.version, prompt_id, participant_id, participant_name, (claim.start, claim.end));
+            if create_new_json(&dir.join(format!("v{}_meta.json", claim.version)), &placeholder)? {
+                return Ok(Some(claim));
             }
         }
         Err(AiError::Runtime(format!("Could not claim version for {prompt_id} after retries")))
+    }
+
+    /// The next version and the segments it would cover (all of them with `force`),
+    /// before its placeholder is written; `None` when no segment is left to cover.
+    fn unclaimed(
+        &self,
+        meeting_id: &str,
+        prompt_id: &str,
+        segments: &[Value],
+        participant_id: Option<&str>,
+        force: bool,
+    ) -> Result<Option<Claim>> {
+        let (version, last_segment) = self.next_version(meeting_id, prompt_id, participant_id)?;
+        let delta = delta_after(segments, last_segment.filter(|_| !force))?;
+        if delta.is_empty() {
+            return Ok(None);
+        }
+        let (start, end) = id_span(&delta)?;
+        Ok(Some(Claim { version, delta, start, end }))
     }
 
     /// Removes a `generating` placeholder of a skipped version.

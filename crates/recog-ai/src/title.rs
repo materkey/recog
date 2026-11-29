@@ -188,19 +188,25 @@ fn names(meta: &Value, local_only: bool) -> Result<Vec<String>> {
     let participants = participants.as_object().ok_or_else(|| AiError::no_get(participants.type_name()))?;
     let mut names = Vec::new();
     for (pid, info) in participants.iter() {
-        if info.as_object().is_none() {
-            return Err(AiError::no_get(info.type_name()));
-        }
-        if local_only && !info.get("is_local").is_some_and(Value::truthy) {
-            continue;
-        }
-        match info.get("name") {
-            None => names.push(pid.clone()),
-            Some(Value::Str(name)) => names.push(name.clone()),
-            Some(other) => return Err(AiError::Type(format!("expected str instance, {} found", other.type_name()))),
-        }
+        names.extend(participant_name(pid, info, local_only)?);
     }
     Ok(names)
+}
+
+/// The name one participant adds: its `name`, else its id; none when only local
+/// participants are asked for and it is not one.
+fn participant_name(pid: &str, info: &Value, local_only: bool) -> Result<Option<String>> {
+    if info.as_object().is_none() {
+        return Err(AiError::no_get(info.type_name()));
+    }
+    if local_only && !info.get("is_local").is_some_and(Value::truthy) {
+        return Ok(None);
+    }
+    match info.get("name") {
+        None => Ok(Some(pid.to_owned())),
+        Some(Value::Str(name)) => Ok(Some(name.clone())),
+        Some(other) => Err(AiError::Type(format!("expected str instance, {} found", other.type_name()))),
+    }
 }
 
 /// The meeting's `meta.json`, which must hold an object.
