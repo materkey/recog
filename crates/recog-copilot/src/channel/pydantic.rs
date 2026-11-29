@@ -86,64 +86,8 @@ pub fn input_repr(value: &Value) -> String {
     format!("{}...{}", &repr[..head], &repr[tail..])
 }
 
-/// pydantic's lax `str` → `int`: surrounding whitespace, a sign, digits with single
-/// underscores between them, and an all-zero fraction.
-fn parse_int(text: &str) -> Option<i128> {
-    let (sign, rest) = split_sign(text.trim());
-    let whole = strip_zero_fraction(rest)?;
-    let digits = integer_digits(whole)?;
-    digits.parse::<i128>().ok().map(|n| sign * n)
-}
-
-/// The sign of a number's text and the rest of it.
-fn split_sign(text: &str) -> (i128, &str) {
-    match text.as_bytes().first() {
-        Some(b'-') => (-1, &text[1..]),
-        Some(b'+') => (1, &text[1..]),
-        _ => (1, text),
-    }
-}
-
-/// The text before the decimal point, when whatever follows it is a non-empty run of
-/// zeros.
-fn strip_zero_fraction(text: &str) -> Option<&str> {
-    match text.split_once('.') {
-        None => Some(text),
-        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b == b'0') => Some(whole),
-        Some(_) => None,
-    }
-}
-
-/// The digits of `whole`, which must start and end with a digit and may have single
-/// underscores between digits.
-fn integer_digits(whole: &str) -> Option<String> {
-    let bytes = whole.as_bytes();
-    if !digit_at_both_ends(bytes) {
-        return None;
-    }
-    let mut digits = String::with_capacity(bytes.len());
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'0'..=b'9' => digits.push(char::from(b)),
-            b'_' if bytes[i - 1].is_ascii_digit() && bytes[i + 1].is_ascii_digit() => {}
-            _ => return None,
-        }
-    }
-    Some(digits)
-}
-
-fn digit_at_both_ends(bytes: &[u8]) -> bool {
-    bytes.first().is_some_and(u8::is_ascii_digit) && bytes.last().is_some_and(u8::is_ascii_digit)
-}
-
-/// Why an input fails a type: pydantic's error kind and message.
-type Rejection = (&'static str, &'static str);
-
-const BOOL_PARSING: Rejection = ("bool_parsing", "Input should be a valid boolean, unable to interpret input");
-const BOOL_TYPE: Rejection = ("bool_type", "Input should be a valid boolean");
-
-/// The floats an `int` accepts as whole numbers: below 2^63 in magnitude.
-const INT_FLOAT_LIMIT: f64 = 9_223_372_036_854_775_808.0;
+/// Why an input fails a type: pydantic's error type and message.
+type Rejection = recog_core::pydantic::Rejection;
 
 fn validate(field: &Field, value: &Value) -> Result<Value, Failure> {
     if field.optional && value.is_null() {
@@ -165,70 +109,11 @@ fn validate_str(value: &Value) -> Result<Value, Rejection> {
 }
 
 fn validate_int(value: &Value) -> Result<Value, Rejection> {
-    match value {
-        Value::Int(n) => Ok(Value::Int(*n)),
-        Value::Bool(b) => Ok(Value::Int(i128::from(*b))),
-        Value::Float(x) => int_from_float(*x).map(Value::Int),
-        Value::Str(s) => parse_int(s)
-            .map(Value::Int)
-            .ok_or(("int_parsing", "Input should be a valid integer, unable to parse string as an integer")),
-        _ => Err(("int_type", "Input should be a valid integer")),
-    }
-}
-
-fn int_from_float(x: f64) -> Result<i128, Rejection> {
-    if !x.is_finite() {
-        return Err(("finite_number", "Input should be a finite number"));
-    }
-    if x.fract() != 0.0 {
-        return Err(("int_from_float", "Input should be a valid integer, got a number with a fractional part"));
-    }
-    if x.abs() < INT_FLOAT_LIMIT {
-        #[allow(clippy::cast_possible_truncation)]
-        return Ok(x as i128);
-    }
-    Err(("int_parsing_size", "Unable to parse input string as an integer, exceeded maximum size"))
+    recog_core::pydantic::lax_int(value).map(Value::Int)
 }
 
 fn validate_bool(value: &Value) -> Result<Value, Rejection> {
-    match value {
-        Value::Bool(b) => Ok(Value::Bool(*b)),
-        Value::Int(n) => bool_from_int(*n),
-        Value::Float(x) => bool_from_float(*x),
-        Value::Str(s) => bool_from_str(s),
-        _ => Err(BOOL_TYPE),
-    }
-}
-
-/// 0 and 1; any other integer of i64 does not read as a boolean, a larger one is not
-/// a boolean at all.
-fn bool_from_int(n: i128) -> Result<Value, Rejection> {
-    match n {
-        0 => Ok(Value::Bool(false)),
-        1 => Ok(Value::Bool(true)),
-        n if i64::try_from(n).is_ok() => Err(BOOL_PARSING),
-        _ => Err(BOOL_TYPE),
-    }
-}
-
-/// A whole float reads as an integer other than 0 and 1; a fraction is not a boolean
-/// at all, nor is a float beyond i64.
-fn bool_from_float(x: f64) -> Result<Value, Rejection> {
-    if x == 0.0 {
-        return Ok(Value::Bool(false));
-    }
-    if x == 1.0 {
-        return Ok(Value::Bool(true));
-    }
-    if x.fract() == 0.0 && x.abs() < INT_FLOAT_LIMIT { Err(BOOL_PARSING) } else { Err(BOOL_TYPE) }
-}
-
-fn bool_from_str(s: &str) -> Result<Value, Rejection> {
-    match s.to_lowercase().as_str() {
-        "0" | "off" | "f" | "false" | "n" | "no" => Ok(Value::Bool(false)),
-        "1" | "on" | "t" | "true" | "y" | "yes" => Ok(Value::Bool(true)),
-        _ => Err(BOOL_PARSING),
-    }
+    recog_core::pydantic::lax_bool(value).map(Value::Bool)
 }
 
 /// FastMCP's `pre_parse_json`: a string argument for a parameter not declared `str`
@@ -420,29 +305,6 @@ mod tests {
         assert_eq!(checked(Kind::Int, false, Value::Null), Err(INT_TYPE));
         assert_eq!(checked(Kind::Int, true, Value::Null), Ok("null".to_owned()));
         assert_eq!(checked(Kind::Int, false, Value::Array(vec![Value::Int(1)])), Err(INT_TYPE));
-    }
-
-    #[test]
-    fn integer_strings_when_parsed_then_only_pydantic_integer_syntax_accepted() {
-        // given
-        let accepted = [
-            ("0", 0),
-            ("-5", -5),
-            ("+4", 4),
-            (" 7 ", 7),
-            ("1_0", 10),
-            ("1_000.00", 1000),
-            ("12.0", 12),
-            ("99999999999999999999", 99_999_999_999_999_999_999),
-        ];
-        let refused = ["", "-", "1.5", "1.", ".0", "1e3", "abc", "_1", "1_", "1__0", "1_.0", "٣", "1 0", "--1"];
-        // when / then
-        for (input, expected) in accepted {
-            assert_eq!(parse_int(input), Some(expected), "{input:?}");
-        }
-        for input in refused {
-            assert_eq!(parse_int(input), None, "{input:?}");
-        }
     }
 
     #[test]

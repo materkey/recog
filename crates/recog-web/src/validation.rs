@@ -8,8 +8,8 @@
 //! and `ctx`. Errors come in FastAPI's order: path, query, then body; inside a model in
 //! field declaration order, then the forbidden extra keys in input order.
 
-use recog_core::py;
 use recog_core::pyjson::{Map, Value};
+use recog_core::{py, pydantic};
 
 use crate::json;
 
@@ -104,50 +104,6 @@ pub struct Field {
 #[must_use]
 pub fn field(name: &'static str, ty: Ty, required: bool) -> Field {
     Field { name, ty, required }
-}
-
-const BOOL_TRUE: [&str; 6] = ["1", "on", "t", "true", "y", "yes"];
-const BOOL_FALSE: [&str; 6] = ["0", "off", "f", "false", "n", "no"];
-
-/// pydantic's string-to-integer rule: surrounding whitespace, a sign, digits with
-/// single underscores between them, and an optional all-zero fraction.
-fn parse_int_str(raw: &str) -> Option<i128> {
-    let (sign, rest) = split_sign(py::strip(raw));
-    let (digits, fraction) = rest.split_once('.').unwrap_or((rest, ""));
-    if !fraction.bytes().all(|b| b == b'0') || !well_formed_digits(digits) {
-        return None;
-    }
-    let n: i128 = digits.replace('_', "").parse().ok()?;
-    Some(sign * n)
-}
-
-/// The sign of an integer's text and the rest.
-fn split_sign(s: &str) -> (i128, &str) {
-    match s.as_bytes().first() {
-        Some(b'+') => (1, &s[1..]),
-        Some(b'-') => (-1, &s[1..]),
-        _ => (1, s),
-    }
-}
-
-/// Digits with single underscores between them.
-fn well_formed_digits(digits: &str) -> bool {
-    !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit() || b == b'_')
-        && !digits.starts_with('_')
-        && !digits.ends_with('_')
-        && !digits.contains("__")
-}
-
-fn parse_bool_str(raw: &str) -> Option<bool> {
-    let lower = raw.to_lowercase();
-    if BOOL_TRUE.contains(&lower.as_str()) {
-        Some(true)
-    } else if BOOL_FALSE.contains(&lower.as_str()) {
-        Some(false)
-    } else {
-        None
-    }
 }
 
 fn plural(n: usize, word: &str) -> String {
@@ -251,35 +207,14 @@ fn constrained(input: &Value, strip: bool, min: usize, max: usize) -> Result<Val
     Ok(Value::from(value))
 }
 
-/// pydantic's lax boolean: `0`/`1` as numbers, the words of `BOOL_TRUE` and
-/// `BOOL_FALSE`.
+/// pydantic's lax boolean: `0`/`1` as numbers, its truth words.
 fn lax_bool(input: &Value) -> Result<bool, Failure> {
-    let unparsable = || Failure::new("bool_parsing", "Input should be a valid boolean, unable to interpret input");
-    match input {
-        Value::Bool(b) => Ok(*b),
-        Value::Int(n @ (0 | 1)) => Ok(*n == 1),
-        Value::Int(_) => Err(unparsable()),
-        Value::Float(x) if *x == 0.0 || *x == 1.0 => Ok(*x == 1.0),
-        Value::Str(s) => parse_bool_str(s).ok_or_else(unparsable),
-        _ => Err(Failure::new("bool_type", "Input should be a valid boolean")),
-    }
+    pydantic::lax_bool(input).map_err(|(kind, msg)| Failure::new(kind, msg))
 }
 
 /// pydantic's lax integer: booleans, integral finite floats and integer text.
 fn lax_int(input: &Value) -> Result<i128, Failure> {
-    match input {
-        Value::Int(n) => Ok(*n),
-        Value::Bool(b) => Ok(i128::from(*b)),
-        Value::Float(x) if !x.is_finite() => Err(Failure::new("finite_number", "Input should be a finite number")),
-        Value::Float(x) if x.fract() == 0.0 => Ok(*x as i128),
-        Value::Float(_) => {
-            Err(Failure::new("int_from_float", "Input should be a valid integer, got a number with a fractional part"))
-        }
-        Value::Str(s) => parse_int_str(s).ok_or_else(|| {
-            Failure::new("int_parsing", "Input should be a valid integer, unable to parse string as an integer")
-        }),
-        _ => Err(Failure::new("int_type", "Input should be a valid integer")),
-    }
+    pydantic::lax_int(input).map_err(|(kind, msg)| Failure::new(kind, msg))
 }
 
 /// One of the literal's options.
@@ -461,6 +396,25 @@ mod tests {
     }
 
     #[test]
+    fn inputs_at_the_edges_of_pydantic_lax_mode_when_validated_then_what_pydantic_2_13_answered() {
+        // given / when / then: each answer is pydantic 2.13.3's TypeAdapter(int or bool)
+        for (ty, input, expected) in [
+            (Ty::Int, "\"1.\"", "int_parsing"),
+            (Ty::Int, "\"\\u001c12\\u001c\"", "int_parsing"),
+            (Ty::Int, "\"\\u00a012\"", "12"),
+            (Ty::Int, "\"1__0\"", "int_parsing"),
+            (Ty::Int, "9.3e18", "int_parsing_size"),
+            (Ty::Int, "-9223372036854775808.0", "int_parsing_size"),
+            (Ty::Int, "1180591620717411303424", "1180591620717411303424"),
+            (Ty::Bool, "2.0", "bool_parsing"),
+            (Ty::Bool, "1180591620717411303424", "bool_type"),
+            (Ty::Bool, "1e30", "bool_type"),
+        ] {
+            assert_eq!(kind(check(&ty, input)), expected, "{input}");
+        }
+    }
+
+    #[test]
     fn missing_and_extra_fields_given_model_when_validated_then_errors_in_fastapi_order() {
         // given
         let input = pyjson::loads(r#"{"z": 2, "models": {"a": 1}, "revision": null}"#).unwrap();
@@ -546,11 +500,11 @@ mod tests {
 
     #[test]
     fn integer_text_with_misplaced_underscores_or_signs_when_validated_then_int_parsing() {
-        for input in ["\"_1\"", "\"1_\"", "\"1__0\"", "\"-\"", "\"+\"", "\"1-2\"", "\"0x10\"", "\".0\""] {
+        // "7." too: pydantic 2.13.3 refuses a point without a fraction.
+        for input in ["\"_1\"", "\"1_\"", "\"1__0\"", "\"-\"", "\"+\"", "\"1-2\"", "\"0x10\"", "\".0\"", "\"7.\""] {
             assert_eq!(kind(check(&Ty::Int, input)), "int_parsing", "{input}");
         }
         assert_eq!(kind(check(&Ty::Int, "\"-1_0.00\"")), "-10");
-        assert_eq!(kind(check(&Ty::Int, "\"7.\"")), "7");
     }
 
     #[test]

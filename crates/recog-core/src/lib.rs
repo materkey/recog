@@ -20,6 +20,7 @@ pub mod platforms;
 pub mod privacy;
 pub mod protocol;
 pub mod py;
+pub mod pydantic;
 pub mod pyjson;
 pub mod time;
 #[rustfmt::skip]
