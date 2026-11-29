@@ -1,0 +1,17 @@
+#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> stub.log
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id";;
+    *'"method":"account/read"'*) printf '{"id":%s,"result":{"account":{"type":"chatgpt"}}}\n' "$id";;
+    *'"method":"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th1"}}}\n' "$id"
+      if [ -f exit-after-thread ]; then exit 0; fi;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"tu%s"}}}\n' "$id" "$id"
+      printf '{"method":"turn/started","params":{"turn":{"id":"tu%s"}}}\n' "$id"
+      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"sent %s"}}}\n' "$id"
+      printf '{"method":"turn/completed","params":{"turn":{"id":"tu%s","status":"completed"}}}\n' "$id";;
+  esac
+done

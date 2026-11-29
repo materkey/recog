@@ -3,40 +3,23 @@
 
 mod channel_support;
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
 use channel_support::{link_in, mcp_endpoint, object};
 use recog_copilot::codex::session::{Options, Pane, prepare_home, run, thread_params};
 
-/// Answers initialize, account/read and thread/start, completes every turn at once with
-/// one message, and logs every line it reads to `stub.log` beside itself.
-const STUB: &str = r#"#!/bin/sh
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$(dirname "$0")/stub.log"
-  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id";;
-    *'"method":"account/read"'*) printf '{"id":%s,"result":{"account":{"type":"chatgpt"}}}\n' "$id";;
-    *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"th1"}}}\n' "$id";;
-    *'"method":"turn/start"'*)
-      printf '{"id":%s,"result":{"turn":{"id":"tu%s"}}}\n' "$id" "$id"
-      printf '{"method":"turn/started","params":{"turn":{"id":"tu%s"}}}\n' "$id"
-      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"sent %s"}}}\n' "$id"
-      printf '{"method":"turn/completed","params":{"turn":{"id":"tu%s","status":"completed"}}}\n' "$id";;
-  esac
-done
-"#;
+/// The program stays read-only throughout the suite. Each session owns its
+/// working directory, including the stub's log and any requested exit behaviour.
+fn stub_codex() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex-session/codex")
+}
 
 fn options(dir: &Path, mcp_url: String) -> Options {
-    let codex = dir.join("codex");
-    std::fs::write(&codex, STUB).unwrap();
-    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cwd = dir.join("cwd");
     std::fs::create_dir_all(&cwd).unwrap();
     Options {
-        codex,
+        codex: stub_codex(),
         codex_home: dir.join("home"),
         cwd,
         mcp_url,
@@ -54,8 +37,8 @@ async fn question_then_meeting_end_when_run_then_two_turns_on_one_thread_and_a_c
     let (_server, address) = mcp_endpoint(link.clone()).await;
     link.events.push(object(r#"{"type": "copilot_user_message", "text": "Что решили?", "request_id": "r1"}"#));
     link.events.push(object(r#"{"type": "meeting_ended", "meeting_id": "m1"}"#));
-    let log = dir.path().join("stub.log");
     let options = options(dir.path(), format!("http://{address}/mcp"));
+    let log = options.cwd.join("stub.log");
     let mut pane = Pane::new(Vec::new());
 
     let result = tokio::time::timeout(Duration::from_secs(20), run(&options, &mut pane)).await.unwrap();
@@ -184,10 +167,10 @@ async fn installed_program_when_started_then_its_own_codex_home_and_a_session_to
     let (_server, address) = mcp_endpoint(link.clone()).await;
     link.events.push(object(r#"{"type": "copilot_user_message", "text": "Вопрос", "request_id": "r1"}"#));
     link.events.push(object(r#"{"type": "meeting_ended", "meeting_id": "m1"}"#));
-    let stub = options(dir.path(), String::new()).codex;
+    let stub = stub_codex();
     let home = dir.path().join("home");
     let data = dir.path().join("data");
-    let log = dir.path().join("stub.log");
+    let log = data.join("copilot/codex-cwd/stub.log");
     let path = format!("{}:{}", stub.parent().unwrap().display(), std::env::var("PATH").unwrap());
 
     let output = tokio::time::timeout(
@@ -223,15 +206,15 @@ async fn codex_gone_after_the_thread_when_run_then_the_session_ends_with_an_erro
     let dir = tempfile::tempdir().unwrap();
     let (_server, address) = mcp_endpoint(link_in(&dir)).await;
     let mut options = options(dir.path(), format!("http://{address}/mcp"));
-    let quitting = STUB.replace(
-        r#"printf '{"id":%s,"result":{"thread":{"id":"th1"}}}\n' "$id";;"#,
-        r#"printf '{"id":%s,"result":{"thread":{"id":"th1"}}}\n' "$id"; exit 0;;"#,
-    );
-    assert_ne!(quitting, STUB);
-    std::fs::write(&options.codex, quitting).unwrap();
+    let writer = std::fs::File::create(options.cwd.join("exit-after-thread")).unwrap();
+    // Model a concurrent fork: the sibling holds the writer after our own copy
+    // closes. Its stdin stays empty until wait() closes the pipe.
+    let mut sibling =
+        std::process::Command::new("cat").stdin(std::process::Stdio::piped()).stdout(writer).spawn().unwrap();
     options.stderr = Some(dir.path().join("stderr.log"));
 
     let result = tokio::time::timeout(Duration::from_secs(20), run(&options, &mut Pane::new(Vec::new()))).await;
 
+    assert!(sibling.wait().unwrap().success());
     assert_eq!(result.unwrap(), Err("codex app-server exited".to_owned()));
 }
