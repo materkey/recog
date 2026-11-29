@@ -124,12 +124,10 @@ class KTalkOrchestrator:
         # service-worker eviction (extension stops sending PCM; watchdog
         # fires; live transcriber falls back to mixed-path).
         self.host_reload_at_s = host_reload_at_s
-        # Schedule a ``bridge.set_pcm_transport_enabled(False)`` broadcast at
-        # ``pcm_disable_at_s`` seconds from the moment PCM flow is confirmed.
-        # Cleaner than host_reload: extension disposes its AudioWorklet but
-        # the WebSocket + Jitsi conference stay up, so the meeting is NOT
-        # torn down and the watchdog fires on a genuine PCM-active→silent
-        # transition (pcm_ever_seen=True → transition marker is emitted).
+        # ``pcm_disable_at_s`` scheduled a ``set_pcm_transport_enabled(False)``
+        # broadcast of the Python bridge, which made the extension dispose its
+        # AudioWorklet with the WebSocket and the conference still up. The
+        # Rust bridge has no such gate, so run() records straight through.
         self.pcm_disable_at_s = pcm_disable_at_s
         # How long to poll PerSpeakerIngest.pcm_ever_seen before giving up
         # when ``use_pcm_transport=True``. If no PCM arrives in this window,

@@ -253,7 +253,8 @@ describe('Copilot DOM panel', () => {
   test('handleCopilotStatus terminal done without prior reply releases pending and re-enables input', () => {
     // Claude can call `set_copilot_status('done')` standalone without a
     // matching `send_copilot_message`. The bridge already pops its
-    // bookkeeping for done/error (ktalk_bridge.py:2349); without symmetric
+    // bookkeeping for done/error (`on_channel_status` in
+    // crates/recog-bridge/src/relay.rs); without symmetric
     // handling here, the placeholder would stay on "Жду ответа Claude…"
     // and `setCopilotInputBusy(false)` would never fire.
     const requestId = 'req-done-only';

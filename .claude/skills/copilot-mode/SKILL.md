@@ -128,14 +128,14 @@ If the user asks for something unrelated (e.g. "напиши тест для X")
 ## Diagnostic recipes
 
 - Channel server up? `curl -X POST http://127.0.0.1:8767/mcp -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'`
-- Bridge up? `pgrep -fa ktalk_bridge` plus `tail logs/live.stderr.log`
-- Recent ticks? Filter `logs/live.stderr.log` for `Copilot` or `transcript_tick`.
+- Bridge up? It runs inside the live service `bin/recog`: `lsof -nP -iTCP:8766 -sTCP:LISTEN` plus `tail ~/.recog/logs/live.stderr.log` (the data directory's `logs/`).
+- Recent ticks? Filter `~/.recog/logs/live.stderr.log` for `Copilot` or `transcript_tick`.
 - Tool registered? `/mcp` in Claude Code shows `copilot · connected` with the four tools.
 
 ## Pointers
 
 - Spec: `docs/archive/openspec/specs/ktalk-copilot-chat/spec.md` (capability)
-- Server: `recog/copilot_channel.py`
-- Bridge protocol: `ktalk_bridge.py` `_process_message` for `copilot_*` cases
+- Server: `crates/recog-copilot/src/channel/`
+- Bridge protocol: `process_message` in `crates/recog-bridge/src/messages.rs` routes the `copilot_*` frames; their handlers are in `crates/recog-bridge/src/relay.rs`
 - Extension UI: `browser-extension/src/ui.js` `handleCopilotReply`
 - Architecture decision: `docs/archive/openspec/changes/archive/2026-04-27-ktalk-claude-copilot-chat/design.md`

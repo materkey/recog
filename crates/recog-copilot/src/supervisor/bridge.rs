@@ -1,4 +1,4 @@
-//! One connection to `ktalk_bridge`: the hello, frames in, statuses out.
+//! One connection to the bridge (`recog-bridge`): the hello, frames in, statuses out.
 //!
 //! The behaviour of the Python client (`websockets.connect` with its defaults) is kept
 //! where the bridge can tell: a 10 s opening handshake, 1 MiB messages, a keepalive

@@ -58,7 +58,8 @@ const FRAME_HANDLERS = new Map([
     'meeting_started',
     (data) => {
       // No isOurMeeting() guard here: the bridge emits this BEFORE the
-      // joiner's `transcript_history` (ktalk_bridge.py:2651 vs :2698), so
+      // joiner's `transcript_history` (`enter_meeting` in
+      // crates/recog-bridge/src/meeting.rs), so
       // `state.currentMeetingId` is still the previous meeting's id.
       const title = (data && data.meeting_title) ? ` — ${data.meeting_title}` : '';
       appendCopilotSystemMessage(`Встреча началась${title}`);

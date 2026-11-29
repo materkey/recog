@@ -4,7 +4,7 @@
  *
  * Real load order on those platforms: connectWebSocket fires 1 s after
  * injection, and the bridge sends `copilot_status` primers immediately on
- * connect (`_handle_client` in ktalk_bridge.py) — BEFORE init.js's 2 s
+ * connect (`handle_client` in crates/recog-bridge/src/server.rs) — BEFORE init.js's 2 s
  * interval ever runs setupUI(). handleCopilotStatus → ensureCopilotContent
  * → createFloatingPanel() creates the panel as a side effect, so the
  * DOM-presence gate in init.js used to skip setupUI()/initPlatformUI()

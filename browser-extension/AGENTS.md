@@ -1,7 +1,7 @@
 # Repository Guidelines
 
 ## Project Overview
-This directory contains the KTalk Speaker Detector Chrome extension. It injects UI into KTalk pages and streams speaker events to a local bridge over WebSocket (`ws://localhost:8765`).
+This directory contains the KTalk Speaker Detector Chrome extension. It injects UI into KTalk pages and streams speaker events to a local bridge over WebSocket (`ws://localhost:8766`).
 
 ## Project Structure & Module Organization
 - `src/` holds the editable ES module source (UI, WebSocket, speaker logic, debug panel).
@@ -22,7 +22,7 @@ This directory contains the KTalk Speaker Detector Chrome extension. It injects 
 
 ## Testing Guidelines
 - Run `npm test -- --runInBand` for the automated suite.
-- Manual smoke checks: run `npm run build`, reload the extension, join a KTalk meeting, and confirm console logs (e.g., `[KTalk Transcript]`) plus live WebSocket traffic to `ws://localhost:8765`.
+- Manual smoke checks: run `npm run build`, reload the extension, join a KTalk meeting, and confirm console logs (e.g., `[KTalk Transcript]`) plus live WebSocket traffic to `ws://localhost:8766`.
 
 ## Commit & Pull Request Guidelines
 - Recent commits use `scope: short description` (e.g., `frontend: add date picker filter`). Follow that pattern with concise, imperative phrasing.
@@ -30,4 +30,4 @@ This directory contains the KTalk Speaker Detector Chrome extension. It injects 
 
 ## Configuration & Runtime Tips
 - The tracked manifest includes KTalk, `meet.vas3k.cloud`, `meet.google.com` (Google Meet, host-wide; the adapter joins only on a room path) and `*.zoom.us/wc/*` (Zoom web client; the adapter joins only inside the meeting). Optional `[conferences]` in the installation configuration `~/.config/recog/config.toml` (or `RECOG_CONFIG_FILE`, `docs/configuration.md`) adds exact Jitsi and Matrix origins when building; the build reads them through `python -m recog.install_config`, see README. Keep private origins out of tracked files and load `dist/` in Chrome.
-- Ensure the local bridge (`ktalk_bridge.py`) is running so WebSocket events resolve during manual testing.
+- Ensure the live service is running (`recog service status`) so WebSocket events resolve during manual testing: the bridge (`crates/recog-bridge`) runs inside it.

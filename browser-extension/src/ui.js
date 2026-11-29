@@ -1432,7 +1432,7 @@ function applyCopilotError(data, requestId) {
 }
 
 // Terminal `done` — the bridge already pops the pending bookkeeping
-// (ktalk_bridge.py:2349). If a matching `copilot_reply` arrived first,
+// (`on_channel_status` in crates/recog-bridge/src/relay.rs). If a matching `copilot_reply` arrived first,
 // `findPendingAssistantId` returns null and there is nothing to do.
 // If `done` arrived without a preceding reply (Claude called
 // `set_copilot_status('done')` standalone), the placeholder would stay

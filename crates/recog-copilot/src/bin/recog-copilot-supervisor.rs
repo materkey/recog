@@ -22,7 +22,7 @@ Auto-spawn the Copilot Claude session per KTalk meeting
 options:
   -h, --help            show this help message and exit
   --bridge-url BRIDGE_URL
-                        ktalk_bridge WebSocket URL (default: ws://127.0.0.1:8766)
+                        WebSocket URL of the KTalk bridge (default: ws://127.0.0.1:8766)
   --repo-root REPO_ROOT
                         the recog checkout (default: the working directory)";
 

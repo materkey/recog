@@ -31,8 +31,8 @@ export SSO_PASSWORD="your_password"
 python -m pytest tests/e2e/ -m e2e -v -s --timeout=120
 ```
 
-For the per-speaker PCM pipeline tests (longer run, needs
-`RECOG_PCM_TRANSPORT=1` which the orchestrator sets for you):
+For the per-speaker PCM pipeline tests (longer run; the pipeline is always on
+in KTalk meetings, no flag needed):
 
 ```bash
 python -m pytest tests/e2e/test_per_speaker_overlap.py -m e2e -v -s --timeout=180

@@ -1,4 +1,4 @@
-"""E2E tests for the per-speaker ASR pipeline (RECOG_PCM_TRANSPORT).
+"""E2E tests for the per-speaker ASR pipeline (ADR-0018).
 
 Verifies the two scenarios that motivated the pipeline redesign:
 
@@ -210,12 +210,12 @@ def test_per_speaker_degraded_mode_on_extension_dispose():
             "pcm-active→silent transition. Checklist:\n"
             "  - browser-extension rebuilt? "
             "`npm run build`\n"
-            "  - manifest.json version 1.3.0?\n"
-            "  - RECOG_PCM_TRANSPORT=1 visible to the bridge process?\n"
-            "  - bridge handshake {type:\"pcm_transport_enabled\", "
-            "enabled:true} actually sent? (check ktalk_bridge.py logs)\n"
-            "  - extension ws_api.js receives the handshake and calls "
-            "setPcmTransportEnabled(true)?\n"
+            "  - the rebuilt extension reloaded in chrome://extensions?\n"
+            "  - `[PcmTransport] Attached participant` in the host page's "
+            "console?\n"
+            "  - the bridge (inside the live service) got the extension's "
+            "counters? `ktalk_bridge.state.pcm_transport` of "
+            "http://127.0.0.1:9080/api/debug\n"
             f"Debug state: {result.debug_state}"
         )
 

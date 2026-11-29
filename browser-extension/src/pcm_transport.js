@@ -4,7 +4,8 @@
 // each remote KTalk participant's audio track is routed through an
 // AudioWorkletNode (see src/audio-worklet/downsampler.js) that emits
 // 16 kHz Int16 PCM chunks every 3.0 s stride with 3.6 s payload. Chunks
-// are base64-encoded and shipped to ktalk_bridge via sendWsPcmChunk().
+// are base64-encoded and shipped to the bridge (crates/recog-bridge) via
+// sendWsPcmChunk().
 //
 // Local-mic participant is intentionally skipped (decision D9): the host
 // tab does not expose its own mic as a remote track and unifying paths

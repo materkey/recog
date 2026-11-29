@@ -116,9 +116,9 @@ def stop_recog_services(request):
         print(f"\n[e2e] Unloading {_LIVE_SERVICE} (KeepAlive would restart after stop)...")
         subprocess.run(["launchctl", "unload", str(_live_plist)], check=False)
 
-    # Wait for WebSocket ports (8765 ktalk_bridge, 8766 internal) to be free
-    print("[e2e] Waiting for ports 8765/8766 to be released...")
-    _wait_ports_free([8765, 8766])
+    # Wait for the bridge's WebSocket port to be free
+    print("[e2e] Waiting for port 8766 to be released...")
+    _wait_ports_free([8766])
     print("[e2e] Ports free, proceeding with tests")
 
     # Switch audio output to Multi-Output Device only when at least one
