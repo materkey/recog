@@ -77,8 +77,8 @@ trait SettingType: Sized {
 /// The local GigaAM model, also used when the remote gateway is unavailable.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum AsrModel {
-    #[default]
     V4,
+    #[default]
     V3,
 }
 

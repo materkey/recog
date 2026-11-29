@@ -20,11 +20,13 @@ reasoning.
   After a pause, Recog recognizes the whole turn and corrects the lines together,
   including words repeated where chunks overlap. Run `cargo setup` after `git pull`.
 
-- Local recognition (backend `auto` or `wavo`) and the local fallback of
-  `backend = "remote"` now use GigaAM v4. The optional ASR gateway keeps its own
-  model. After `git pull`, run `cargo setup` to download and verify the
-  model (255 MB). To switch back, set `model = "gigaam-v3"` in the `[asr]`
-  section of `config.toml`, run `recog prefetch` and restart the live service.
+- Local recognition and the local fallback for a remote gateway again default
+  to GigaAM v3. On a music-only recording, v4 produced words in all 49 chunks
+  above the voice activity threshold, compared with 3 of 49 for v3. The earlier
+  benchmark used speech recordings. After `git pull`, run `cargo setup`. With
+  the default settings it reuses cached v3 weights and downloads them (about
+  274 MB) only if missing. To use v4, set `model = "gigaam-v4"` in the `[asr]`
+  section of `config.toml`. The optional gateway keeps its own model.
 
 ## 2026-11-26
 
