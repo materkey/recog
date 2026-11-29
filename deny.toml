@@ -1,0 +1,11 @@
+# cargo-deny's configuration. Only its advisories check runs
+# (.github/workflows/dependencies.yml): Cargo.lock against the RustSec advisory
+# database: a vulnerable or unmaintained dependency fails the run, a yanked release
+# only warns.
+[advisories]
+ignore = [
+    # The chrono crate is unmaintained and no release changes that. It is a
+    # dependency of four crates and, through schemars, of rmcp, so it stays in the
+    # lock until both are replaced; a vulnerability in it is still reported.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no replacement yet; rmcp needs it too" },
+]

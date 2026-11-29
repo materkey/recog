@@ -182,6 +182,15 @@ shellcheck and actionlint are pinned in `deploy/python/requirements-quality.txt`
 gitleaks has no pip distribution: CI downloads release 8.30.1 and checks its
 sha256; locally install it from a package manager (`brew install gitleaks`).
 
+## Dependency advisories
+
+`cargo deny check advisories` (cargo-deny 0.22.2, `deny.toml`) checks `Cargo.lock`
+against the RustSec advisory database: a vulnerable or unmaintained dependency fails,
+a yanked release only warns. It is not part of check.sh, since its verdict changes
+with the database rather than with the code. Its own workflow,
+`.github/workflows/dependencies.yml`, runs it on a change of the lock and weekly;
+an accepted advisory is listed in `deny.toml` with its reason.
+
 ## Rust checks
 
 With the Rust workspace present (`Cargo.toml` at the root), `scripts/check.sh` runs

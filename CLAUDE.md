@@ -535,6 +535,7 @@ node --test tests/*.test.cjs               # the web UI and desktop JavaScript t
 npm test --prefix browser-extension       # the extension's Jest suite
 python -m pytest tests/ -q -m "not e2e"   # the shell scripts' and quality tools' tests
 recog service render "$(mktemp -d)"   # unit templates, both backends via RECOG_SERVICE_OS
+cargo deny check advisories               # Cargo.lock against RustSec (deny.toml; own workflow, not in check.sh)
 ```
 
 ## ADR Documents

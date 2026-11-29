@@ -1,0 +1,30 @@
+name: Dependencies
+
+# Cargo.lock against the RustSec advisory database (cargo deny, deny.toml). A
+# change of the dependencies is checked when it is pushed; an advisory published
+# later about one already in the lock is found by the weekly run. A workflow of
+# its own, so an advisory about an unchanged dependency does not fail the CI run
+# whose success the quality gate's baseline follows (scripts/quality_baseline.py).
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, deny.toml, .github/workflows/dependencies.yml]
+  pull_request:
+    paths: [Cargo.lock, deny.toml, .github/workflows/dependencies.yml]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.2
+      - name: Check the dependencies against RustSec
+        run: cargo deny check advisories
