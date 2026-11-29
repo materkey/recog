@@ -163,20 +163,23 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), PyErr> {
     fs::create_dir_all(target).map_err(|e| PyErr::os(&e, Some(target)))?;
     let entries = fs::read_dir(source).map_err(|e| PyErr::os(&e, Some(source)))?;
     for entry in entries.flatten() {
-        let from = entry.path();
-        let to = target.join(entry.file_name());
-        let meta = fs::metadata(&from).map_err(|e| PyErr::os(&e, Some(&from)))?;
-        if meta.is_dir() {
-            copy_tree(&from, &to)?;
-        } else {
-            fs::copy(&from, &to).map_err(|e| PyErr::os(&e, Some(&from)))?;
-            copy_times(&meta, &to);
-        }
+        copy_entry(&entry.path(), &target.join(entry.file_name()))?;
     }
     let meta = fs::metadata(source).map_err(|e| PyErr::os(&e, Some(source)))?;
     fs::set_permissions(target, fs::Permissions::from_mode(meta.mode() & 0o7777))
         .map_err(|e| PyErr::os(&e, Some(target)))?;
     copy_times(&meta, target);
+    Ok(())
+}
+
+/// One entry of a copied tree: a directory recursively, a file with its times.
+fn copy_entry(from: &Path, to: &Path) -> Result<(), PyErr> {
+    let meta = fs::metadata(from).map_err(|e| PyErr::os(&e, Some(from)))?;
+    if meta.is_dir() {
+        return copy_tree(from, to);
+    }
+    fs::copy(from, to).map_err(|e| PyErr::os(&e, Some(from)))?;
+    copy_times(&meta, to);
     Ok(())
 }
 

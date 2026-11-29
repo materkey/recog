@@ -784,25 +784,27 @@ fn drop_retired_features(raw: &mut Json) {
     for retired in ["anchor", "analysis.custom", "analysis.summary"] {
         tasks.shift_remove(retired);
     }
-    for values in tasks.values_mut() {
-        let Some(values) = values.as_object_mut() else {
-            continue;
-        };
-        if let Some(models) = values.get_mut("models").and_then(Json::as_object_mut)
-            && models.contains_key("openrouter")
-        {
-            models.shift_remove("openrouter");
-            if models.is_empty() {
-                values.shift_remove("models");
-            }
+    for values in tasks.values_mut().filter_map(Json::as_object_mut) {
+        drop_task_openrouter(values);
+    }
+}
+
+/// OpenRouter out of one task's models and providers; a list it leaves empty goes too.
+fn drop_task_openrouter(values: &mut Map) {
+    if let Some(models) = values.get_mut("models").and_then(Json::as_object_mut)
+        && models.contains_key("openrouter")
+    {
+        models.shift_remove("openrouter");
+        if models.is_empty() {
+            values.shift_remove("models");
         }
-        if let Some(Json::Array(providers)) = values.get_mut("providers")
-            && providers.iter().any(|provider| provider.as_str() == Some("openrouter"))
-        {
-            providers.retain(|provider| provider.as_str() != Some("openrouter"));
-            if providers.is_empty() {
-                values.shift_remove("providers");
-            }
+    }
+    if let Some(Json::Array(providers)) = values.get_mut("providers")
+        && providers.iter().any(|provider| provider.as_str() == Some("openrouter"))
+    {
+        providers.retain(|provider| provider.as_str() != Some("openrouter"));
+        if providers.is_empty() {
+            values.shift_remove("providers");
         }
     }
 }

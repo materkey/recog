@@ -171,6 +171,18 @@ pub trait Section {
     fn set(&mut self, key: &str, value: SettingValue);
 }
 
+/// A section's values by key, reachable through its table name ([`Section`] has
+/// a constant, so it cannot be a trait object).
+trait Values {
+    fn value(&self, key: &str) -> SettingValue;
+}
+
+impl<T: Section> Values for T {
+    fn value(&self, key: &str) -> SettingValue {
+        self.get(key)
+    }
+}
+
 macro_rules! section {
     ($(#[$doc:meta])* $name:ident, $table:literal {
         $($(#[$fdoc:meta])* $field:ident : $ty:ty = ($env:literal, $kind:ident, $default:expr)),* $(,)?
@@ -352,16 +364,18 @@ impl InstallConfig {
     /// A setting by its table and key.
     #[must_use]
     pub fn get(&self, table: &str, key: &str) -> SettingValue {
-        match table {
-            "asr" => self.asr.get(key),
-            "live" => self.live.get(key),
-            "copilot" => self.copilot.get(key),
-            "ai" => self.ai.get(key),
-            "web" => self.web.get(key),
-            "macos" => self.macos.get(key),
-            "install" => self.install.get(key),
-            _ => unreachable!("no section {table}"),
-        }
+        let sections: [(&str, &dyn Values); 7] = [
+            ("asr", &self.asr),
+            ("live", &self.live),
+            ("copilot", &self.copilot),
+            ("ai", &self.ai),
+            ("web", &self.web),
+            ("macos", &self.macos),
+            ("install", &self.install),
+        ];
+        let (_, section) =
+            sections.into_iter().find(|(name, _)| *name == table).unwrap_or_else(|| unreachable!("no section {table}"));
+        section.value(key)
     }
 
     fn set(&mut self, table: &str, key: &str, value: SettingValue) {
