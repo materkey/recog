@@ -123,7 +123,7 @@
           <ol>
             <li><a href="https://github.com/materkey/recog/releases/latest/download/Recog-macOS-arm64.dmg">Скачайте образ для Mac</a> и перетащите Recog в «Программы».</li>
             <li>Откройте Recog, запустите настройку и разрешите доступ к микрофону и системному звуку.</li>
-            <li>Нажмите «Открыть встречи». Расшифровки открываются в браузере по адресу <a href="http://127.0.0.1:9080">127.0.0.1:9080</a>.</li>
+            <li>Нажмите «Открыть встречи», и расшифровки откроются в браузере.</li>
           </ol>
           <details>
             <summary>Если macOS блокирует запуск</summary>
@@ -140,8 +140,12 @@
               <code>curl -fsSL https://recog.vkkovalev.work/install.sh | sh</code>
               <button type="button" aria-live="polite" hidden>Скопировать</button>
             </div>
-            <p>Команда подключит репозиторий Recog к apt или pacman, установит пакет и настроит его. В конце расшифровки откроются в браузере. Позже их открывает пункт «Recog» в меню приложений или адрес <a href="http://127.0.0.1:9080">127.0.0.1:9080</a>.</p>
+            <p>Команда подключит репозиторий Recog к apt или pacman, установит пакет и настроит его. В конце расшифровки откроются в браузере. Позже их открывает пункт «Recog» в меню приложений.</p>
             <p>Recog обновляется вместе с системой: <code>sudo apt upgrade</code> или <code>sudo pacman -Syu</code>. <a href="https://github.com/materkey/recog#linux-x86-64">Установка без скрипта и удаление</a></p>
+          </details>
+          <details>
+            <summary>Адрес страницы со встречами</summary>
+            <p>Страница со встречами работает на вашем компьютере, по адресу <a href="http://127.0.0.1:9080">127.0.0.1:9080</a>. С других устройств она недоступна.</p>
           </details>
           <a class="more" href="https://github.com/materkey/recog#установка">Homebrew и другие способы установки <span aria-hidden="true">↗</span></a>
         </div>
