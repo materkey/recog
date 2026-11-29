@@ -1,6 +1,6 @@
 # KTalk Speaker Detector (extension)
 
-This folder contains the Chrome extension that injects the transcript UI and sends speaker data to `ktalk_bridge.py`.
+This folder contains the Chrome extension that injects the transcript UI and sends speaker data to the bridge (`crates/recog-bridge`), which runs inside the live process `bin/recog`.
 
 ## Supported platforms
 
@@ -73,7 +73,7 @@ matrix = ["https://element.example.org"]
 
 Alternatively set `RECOG_CONFIG_FILE` in the build shell to another TOML
 file (`~/` is expanded; relative paths resolve from the repository root). The build
-asks `python -m recog.install_config` for the hosts, so it needs Python 3.11 or newer. Use canonical HTTPS
+asks `bin/recog config conferences` for the hosts, so with this file present run `cargo setup` first. Use canonical HTTPS
 origins with lowercase ASCII DNS labels and no trailing slash, path, query, fragment, credentials, wildcard or
 explicit port. Origins must be unique across platforms and must not repeat the
 built-in hosts. A missing file means no custom hosts; malformed configuration
@@ -81,7 +81,7 @@ fails the build. Optional `[sources.aliases]` maps old stored source IDs to `jit
 or `matrix` for the backend and is not included in the browser bundle; platform
 identifiers (`ktalk`, `vas3k`, `jitsi`, `matrix`, `gmeet`, `zoom`) cannot be alias names.
 
-The same file configures the Python bridge's allowed conference origins. Rebuild
+The same file configures the bridge's allowed conference origins. Rebuild
 and reload the extension and restart Recog after changing it.
 
 ## Reload in Chrome
@@ -102,29 +102,12 @@ and reload the extension and restart Recog after changing it.
 
 - If you change `src/`, re-run `npm run build`.
 - Run `npm test -- --runInBand` for the automated suite.
-- The extension communicates with the local bridge at `ws://localhost:8765`.
+- The extension communicates with the local bridge at `ws://localhost:8766`.
 
 ## PCM transport (per-speaker ASR, ADR-0018)
 
-When the Python bridge is started with `RECOG_PCM_TRANSPORT=1`, the extension attaches an `AudioWorkletNode` to every remote participant's `MediaStream`, downsamples 48 kHz → 16 kHz Int16 PCM, and streams chunks over the existing WS with `type: "pcm_chunk"`. This lets GigaAM transcribe each speaker independently and removes overlap-misattribution on the server side.
+In a KTalk meeting the extension attaches an `AudioWorkletNode` to every remote participant's `MediaStream`, downsamples 48 kHz → 16 kHz Int16 PCM, and streams chunks over the existing WS with `type: "pcm_chunk"`. This lets GigaAM transcribe each speaker independently and removes overlap-misattribution on the server side.
 
-The gate is **server-authoritative**:
+The path is always on: there is no server flag and no popup toggle. When no chunk arrives for 30 s during a meeting, the backend falls back to the mixed audio and marks the gap in the transcript; it returns to the per-speaker path when chunks do.
 
-- Bridge reads `RECOG_PCM_TRANSPORT` once at startup and sends `{"type": "pcm_transport_enabled", "enabled": bool}` to every WS-connected extension on handshake.
-- Extension keeps an in-memory flag in `src/ws_api.js` and checks it before every chunk emit. On `true → false` transitions the worklets are detached automatically (`pcmTransportDispose()`), so there is nothing to toggle in the popup.
-- There is intentionally **no** `chrome.storage` toggle for this. One source of truth avoids silent-mismatch combinations (popup-off + env-on = muted meeting; popup-on + env-off = wasted uplink).
-
-To enable end-to-end locally:
-
-```bash
-# 1. Flip the server-side flag and restart the bridge + live pipeline.
-RECOG_PCM_TRANSPORT=1 recog service restart
-
-# 2. Rebuild the extension if you changed src/.
-cd browser-extension
-npm run build
-
-# 3. Reload the extension in chrome://extensions.
-```
-
-A healthy session shows `[PcmTransport] Attached participant <pid>` in the Chrome console and `pcm_chunk received from <pid>` every ~3 seconds in `ktalk_bridge.py` logs. See `docs/plans/2026-04-22-per-speaker-asr-pipeline.md` for the full decisions table (chunk cadence, batching, watchdog fallback).
+A healthy session shows `[PcmTransport] Attached participant: <pid> <name>` in the Chrome console. On the backend, `GET http://127.0.0.1:9080/api/debug` shows the per-speaker ingest under `ktalk_bridge.state.pcm` and the extension's per-participant counters under `ktalk_bridge.state.pcm_transport`. See `docs/plans/2026-04-22-per-speaker-asr-pipeline.md` for the full decisions table (chunk cadence, batching, watchdog fallback).
