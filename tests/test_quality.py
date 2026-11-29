@@ -169,6 +169,135 @@ def test_duplicate_candidate_when_new_then_requires_exact_reviewed_exception():
         policy.duplicate_regressions([], [candidate], {"duplicates": [{**exception, "reason": ""}]})
 
 
+def inventory(*spans):
+    return [
+        {"path": path, "key_name": name, "long_name": name, "start": start, "end": end}
+        for path, name, start, end in spans
+    ]
+
+
+def similar(*clones):
+    """jscpd's report of pairs of functions: (first, second, similarity), a side a (path, start, end)."""
+    return {
+        "duplicates": [
+            {
+                "firstFile": {"name": first[0], "start": first[1], "end": first[2]},
+                "secondFile": {"name": second[0], "start": second[1], "end": second[2]},
+                "similarity": similarity,
+            }
+            for first, second, similarity in clones
+        ]
+    }
+
+
+def test_similar_structure_when_text_differs_then_the_pair_is_a_duplicate_too():
+    functions = inventory(("crates/a/src/x.rs", "one", 1, 9), ("crates/b/src/y.rs", "two", 4, 12))
+    report = similar((("crates/b/src/y.rs", 4, 12), ("crates/a/src/x.rs", 1, 9), 0.9))
+    [found] = policy.with_similar_structure([], report, functions)
+    assert policy.pair_key(found) == ("crates/a/src/x.rs::one", "crates/b/src/y.rs::two")
+    assert found["similarity"] == 0.9
+    # The same policy decides: new fails, known or excepted does not.
+    assert policy.duplicate_regressions([], [found], {"duplicates": []})
+    assert not policy.duplicate_regressions([found], [found], {"duplicates": []})
+
+
+def test_similar_structure_when_the_text_comparison_found_the_pair_then_listed_once():
+    functions = inventory(("recog/a.py", "a()", 1, 9), ("recog/a.py", "b()", 11, 19))
+    by_text = pair()
+    report = similar((("recog/a.py", 1, 9), ("recog/a.py", 11, 19), 0.9))
+    assert policy.with_similar_structure([by_text], report, functions) == [by_text]
+
+
+def test_functions_of_one_structure_when_listed_against_the_first_then_every_pair_is_found():
+    """given: three functions of one structure and a fourth near them, as jscpd lists them:
+    each against the first only
+    then: the pairs are the same whichever of them is the first, so deleting it adds none"""
+    one, two, three, near = (("crates/a/src/x.rs", start, start + 8) for start in (1, 11, 21, 31))
+    report = similar((one, two, 1), (one, three, 1), (one, near, 0.85))
+    assert policy.similar_spans(report) == {
+        (one, two): 1,
+        (one, three): 1,
+        (two, three): 1,
+        (one, near): 0.85,
+        (two, near): 0.85,
+        (three, near): 0.85,
+    }
+    without_first = similar((two, three, 1), (two, near, 0.85))
+    assert set(policy.similar_spans(without_first)) < set(policy.similar_spans(report))
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        # A function the inventory does not have: the two tools read the file differently.
+        similar((("crates/a/src/x.rs", 1, 9), ("crates/a/src/x.rs", 30, 40), 0.9)),
+        similar((("crates/a/src/x.rs", 1, 9), ("crates/a/src/x.rs", 11, 19), 1.5)),
+        similar((("crates/a/src/x.rs", 1, 9), ("crates/a/src/x.rs", 11, 19), None)),
+        {},
+    ],
+)
+def test_malformed_similar_structure_report_when_joined_then_fails_closed(report):
+    functions = inventory(("crates/a/src/x.rs", "one", 1, 9), ("crates/a/src/x.rs", "two", 11, 19))
+    with pytest.raises((ValueError, KeyError)):
+        policy.with_similar_structure([], report, functions)
+
+
+def body(total, item, items, step):
+    return (
+        f"    let mut {total} = 0;\n"
+        f"    for {item} in {items} {{\n"
+        f"        if *{item} > 3 {{\n"
+        f"            {total} += {item} * {step};\n"
+        f"        }} else {{\n"
+        f"            {total} += 1;\n"
+        f"        }}\n"
+        f"    }}\n"
+        f"    {total}\n"
+    )
+
+
+SIMILAR_SOURCES = {
+    # The same structure under other names and another literal.
+    "crates/a/src/lib.rs": "pub fn weigh(items: &[u32]) -> u32 {\n"
+    + body("sum", "item", "items", 2)
+    + "}\n",
+    "crates/b/src/lib.rs": "// A comment line.\npub fn score(marks: &[u32]) -> u32 {\n"
+    + body("acc", "mark", "marks", 5)
+    + "}\n",
+    # A copy to the letter of the first.
+    "crates/c/src/lib.rs": "pub fn weigh(items: &[u32]) -> u32 {\n"
+    + body("sum", "item", "items", 2)
+    + "}\n",
+    # Seven lines each: too short to compare.
+    "crates/d/src/lib.rs": "pub fn low(a: u32) -> u32 {\n    if a > 3 {\n        a * 2\n    } else {\n"
+    "        a + 1\n    }\n}\n\npub fn high(b: u32) -> u32 {\n    if b > 3 {\n        b * 2\n"
+    "    } else {\n        b + 1\n    }\n}\n",
+    # JavaScript is compared by text only.
+    "page.js": "function weigh(items) {\n  let sum = 0;\n  for (const item of items) {\n"
+    "    if (item > 3) {\n      sum += item * 2;\n    } else {\n      sum += 1;\n    }\n  }\n"
+    "  return sum;\n}\n\nfunction score(marks) {\n  let acc = 0;\n  for (const mark of marks) {\n"
+    "    if (mark > 3) {\n      acc += mark * 5;\n    } else {\n      acc += 1;\n    }\n  }\n"
+    "  return acc;\n}\n",
+}
+
+
+@pytest.mark.skipif(not quality.JSCPD.exists(), reason="Run npm ci --prefix deploy/node")
+def test_real_jscpd_when_rust_functions_share_a_structure_then_every_pair_of_them_is_found():
+    functions = inventory(
+        ("crates/a/src/lib.rs", "weigh", 1, 11),
+        ("crates/b/src/lib.rs", "score", 2, 12),
+        ("crates/c/src/lib.rs", "weigh", 1, 11),
+        ("crates/d/src/lib.rs", "low", 1, 7),
+        ("crates/d/src/lib.rs", "high", 9, 15),
+    )
+    found = policy.with_similar_structure([], quality.similar_functions(SIMILAR_SOURCES), functions)
+    assert {policy.pair_key(pair): pair["similarity"] for pair in found} == {
+        ("crates/a/src/lib.rs::weigh", "crates/b/src/lib.rs::score"): 1,
+        ("crates/a/src/lib.rs::weigh", "crates/c/src/lib.rs::weigh"): 1,
+        ("crates/b/src/lib.rs::score", "crates/c/src/lib.rs::weigh"): 1,
+    }
+
+
 def test_failed_command_when_measurement_runs_then_rejects_and_retains_log(tmp_path):
     log = tmp_path / "command.log"
     with pytest.raises(RuntimeError, match="Command failed"):
@@ -239,8 +368,9 @@ needs_rust_tools = pytest.mark.skipif(
     or importlib.util.find_spec("scb_check") is None
     or importlib.util.find_spec("tree_sitter_rust") is None
     or importlib.util.find_spec("ruff") is None
+    or not quality.JSCPD.exists()
     or cargo_llvm_cov_missing(),
-    reason="Install requirements-quality.txt, cargo-llvm-cov and llvm-tools",
+    reason="Install requirements-quality.txt, deploy/node, cargo-llvm-cov and llvm-tools",
 )
 
 
@@ -350,6 +480,44 @@ def test_real_baseline_when_head_moves_a_file_then_its_functions_are_not_new(
     [failure] = [row for row in result["failures"] if row["kind"] == "crap"]
     assert failure["function"].startswith("crates/demo/src/weighty.rs::uncovered")
     assert failure["baseline"] == failure["head"], failure
+
+
+def tested(function, source, expected):
+    return (
+        f"{source}\n#[cfg(test)]\nmod tests {{\n    #[test]\n"
+        f"    fn {function}_when_values_differ_then_each_counts() {{\n"
+        f"        assert_eq!(super::{function}(&[1, 5]), {expected});\n    }}\n}}\n"
+    )
+
+
+@needs_rust_tools
+def test_real_baseline_when_head_adds_a_function_of_the_same_structure_then_gate_fails(
+    repository, tmp_path, monkeypatch
+):
+    """given: a function every line of which a test runs
+    when: the head adds one of the same structure under other names, tested as well,
+    which the comparison by text does not see
+    then: the pair is the gate's only finding"""
+    monkeypatch.setattr(quality, "ROOT", repository)
+    monkeypatch.setattr(quality, "versions", lambda: {})
+    library = repository / "crates/demo/src/lib.rs"
+    weigh = "pub fn weigh(items: &[u32]) -> u32 {\n" + body("sum", "item", "items", 2) + "}\n"
+    library.write_text(tested("weigh", weigh, 11))
+    commit(repository, "a tested function")
+    score = "pub fn score(marks: &[u32]) -> u32 {\n" + body("acc", "mark", "marks", 5) + "}\n"
+    (repository / "crates/demo/src/marks.rs").write_text(tested("score", score, 26))
+    library.write_text("pub mod marks;\n" + library.read_text())
+    output = tmp_path / "reports"
+    assert quality.main(["--base", "HEAD", "--output", str(output)]) == 1
+    result = json.loads(next(output.glob("run-*/report.json")).read_text())
+    assert result["status"] == "fail", result
+    assert result["baseline"]["duplicates"] == []
+    [failure] = result["failures"]
+    assert failure["kind"] == "duplicate" and failure["structure"], failure
+    assert [(row["path"], row["long_name"].split()[0]) for row in failure["functions"]] == [
+        ("crates/demo/src/lib.rs", "weigh"),
+        ("crates/demo/src/marks.rs", "score"),
+    ]
 
 
 @needs_rust_tools

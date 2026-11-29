@@ -20,7 +20,8 @@ runtime setup and require Python 3.12 or newer:
 # with PyYAML for the workflow's tests, as in CI.
 python3 -m pip install -r deploy/python/requirements-quality.txt pyyaml
 # ESLint and c8 with monocart for the JavaScript part (Node 22.13 or newer), both systems,
-# and the extension's jest for its coverage:
+# jscpd for the comparison of Rust functions by structure, and the extension's jest
+# for its coverage:
 npm ci --prefix deploy/node
 npm ci --prefix browser-extension
 # cargo llvm-cov for the Rust coverage (CI pins 0.9.1), and the LLVM tools it drives.
@@ -105,7 +106,9 @@ run also builds the dependencies with instrumentation.
   exactly two canonical function identities and explains why keeping the
   duplication is better than extracting it. The initial exception list is empty.
   Existing pairs remain visible in the JSON report; this adoption gate does not
-  demand a repository-wide duplication cleanup.
+  demand a repository-wide duplication cleanup. A pair is a duplicate by its text
+  or, for Rust, by its structure: the same function written again under other
+  names (a pair found only this way has `"structure": true` in the report).
 - Erosion fails per function, measured as SCB defines it: a function is
   complex when its cyclomatic or its cognitive complexity is **greater than
   10**, and its mass is that complexity times the square root of its lines.
@@ -218,7 +221,20 @@ a function without branches; for JavaScript, from the Istanbul report; for Rust,
 the lines above). Same-named methods use crapkit's canonical ordinal identities;
 signature changes are conservatively new functions. Duplicate candidates use its
 default minimum eight normalized lines and 0.8 containment; all pairs are retained,
-not just the first 50. The gate owns only comparison policy, orchestration and
+not just the first 50. That comparison is by text, and a function copied under other
+names shares no line with its original, so pinned **jscpd 5.4.3** also compares the
+production Rust (test code blanked) by structure (`--similarity=0.8 --min-lines 8`):
+each function's syntax tree with local names, field names and literals taken out,
+the names of what it calls and its operators kept, two functions similar when they
+share 0.8 of their subtrees. Functions under eight lines are not compared: accessors
+and `match` tables are alike by shape, not by copying. jscpd's token clones are
+switched off (`--min-tokens`), since it reports a function pair one covers as a span
+of tokens instead; and of functions with one structure it lists each against the
+first only, so the gate adds the pairs that follow, or the listed ones would change
+when that first one is deleted. Each side of a pair must be exactly one function of
+crapkit's inventory, else the run is a measurement error. JavaScript stays with the
+comparison by text: jscpd and lizard do not agree on where its functions begin and
+end. The gate owns only comparison policy, orchestration and
 report formatting, the Rust inventory and line attribution above, and one
 correction of lizard 1.24.0 for JavaScript (`scripts/lizard_template_literals.py`):
 lizard ends a template literal at the next backtick, so one nested in another's
@@ -243,6 +259,7 @@ Official tool contracts:
 [crapkit source](https://github.com/JeanFrancoisGagne/crapkit/tree/v0.7.3),
 [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov),
 [scb-check](https://github.com/gabeorlanski/scb-check),
+[jscpd](https://github.com/kucherenko/jscpd),
 [Ruff](https://docs.astral.sh/ruff/),
 [ESLint](https://eslint.org/docs/latest/),
 [ShellCheck](https://www.shellcheck.net/wiki/),

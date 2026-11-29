@@ -7,6 +7,17 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-11-29
+
+### Action required
+
+- **The quality gate also compares Rust functions by structure.** A function
+  written again under other names is now a duplicate pair like one copied to the
+  letter (docs/quality.md). The gate runs jscpd 5.4.3 for it: before the next
+  `RECOG_QUALITY_BASE=… ./scripts/check.sh` or `scripts/quality.py`, run
+  `npm ci --prefix deploy/node` again. Nothing changes for an installation that
+  does not run the gate.
+
 ## 2026-11-28
 
 ### Changed

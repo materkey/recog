@@ -136,6 +136,59 @@ def pair_key(pair):
     return tuple(sorted(identity(row) for row in functions))
 
 
+def similar_spans(report):
+    """{(span, span): similarity} of every pair jscpd's `report` implies, a span being
+    a file and its first and last line.
+
+    Of functions with one structure (similarity 1) jscpd lists each against the first
+    only, and a function near them against that first only. The other pairs follow:
+    functions of one structure are equally similar to any third. Without them the
+    listed pairs would change when the first of a group is deleted or moved.
+    """
+    listed = {}
+    twins = {}
+    for clone in report["duplicates"]:
+        first, second = (
+            (side["name"], side["start"], side["end"])
+            for side in (clone["firstFile"], clone["secondFile"])
+        )
+        listed[first, second] = clone["similarity"]
+        if clone["similarity"] == 1:
+            group = twins.get(first, {first}) | twins.get(second, {second})
+            twins.update(dict.fromkeys(group, group))
+    return {
+        tuple(sorted((one, other))): similarity
+        for (first, second), similarity in listed.items()
+        for one in twins.get(first, {first})
+        for other in twins.get(second, {second})
+        if one != other
+    }
+
+
+def with_similar_structure(duplicates, report, functions):
+    """`duplicates` plus the pairs of jscpd's `report` that are not among them.
+
+    `duplicates` are found by text, the report's by structure; each side of its pairs
+    must be one function of the inventory.
+    """
+    by_span = {(row["path"], row["start"], row["end"]): row for row in functions}
+    result = list(duplicates)
+    known = {pair_key(pair) for pair in result}
+    for spans, similarity in sorted(similar_spans(report).items()):
+        missing = [span for span in spans if span not in by_span]
+        if missing:
+            raise ValueError(f"jscpd reports functions the inventory lacks: {missing}")
+        pair = {
+            "functions": sorted((by_span[span] for span in spans), key=identity),
+            "similarity": similarity,
+            "structure": True,
+        }
+        if pair_key(pair) not in known:
+            known.add(pair_key(pair))
+            result.append(pair)
+    return result
+
+
 def duplicate_regressions(baseline, head, exceptions):
     old = {pair_key(pair) for pair in baseline}
     allowed = {}

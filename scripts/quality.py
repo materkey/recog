@@ -2,6 +2,7 @@
 """Measure the merge base and working tree with identical tools, then apply policy."""
 
 import argparse
+import contextlib
 import hashlib
 import importlib.metadata
 import json
@@ -24,6 +25,7 @@ from quality_policy import (
     score_index,
     unchanged_lines,
     validate_lint,
+    with_similar_structure,
 )
 
 # At import, so that crapkit's spawned analysis workers, which import this
@@ -41,6 +43,7 @@ PYTHON = sys.executable
 NODE_TOOLS = ROOT / "deploy/node"
 ESLINT = NODE_TOOLS / "node_modules/.bin/eslint"
 C8 = NODE_TOOLS / "node_modules/.bin/c8"
+JSCPD = NODE_TOOLS / "node_modules/.bin/jscpd"
 EXTENSION = "browser-extension/"
 # The crates lie in `crates/`, beside the workspace manifest at the checkout's root.
 CRATES = "crates"
@@ -376,9 +379,20 @@ def structural(root, sources, rust, javascript):
             function["key_name"] = pair_names[
                 (function["path"], function["long_name"], function["start"])
             ]
+    inventory = [
+        {
+            "path": row.path,
+            "long_name": row.long_name,
+            "start": row.start,
+            "end": row.end,
+            "nloc": row.nloc,
+            "key_name": keys[lookup(row)],
+        }
+        for row in rows
+    ]
     return {
         "functions": [{**row._asdict(), "key_name": keys[lookup(row)]} for row in scored],
-        "duplicates": duplicates,
+        "duplicates": with_similar_structure(duplicates, similar_functions(sources), inventory),
         "unbuilt": [f"{row.path}::{keys[lookup(row)]}" for row in unbuilt],
     }
 
@@ -400,18 +414,56 @@ def named_as_in_head(measured, moved):
     return measured
 
 
-def scb(sources):
-    """SCB's informational metrics of production Rust, read from a copy of the blanked sources.
+@contextlib.contextmanager
+def rust_copy(sources):
+    """A directory holding only the Rust of `sources`, and that Rust, for a tool that reads files.
 
-    The copy lives outside any repository: SCB skips files a .gitignore above them names.
+    It lies outside any repository: such tools skip files a .gitignore above them names.
     """
-    executable = Path(sys.executable).parent / "scb-check"
     rust = {name: code for name, code in sources.items() if name.endswith(".rs")}
-    with tempfile.TemporaryDirectory(prefix="recog-scb-") as directory:
+    with tempfile.TemporaryDirectory(prefix="recog-rust-") as directory:
         tree = Path(directory)
         for name, code in rust.items():
             (tree / name).parent.mkdir(parents=True, exist_ok=True)
             (tree / name).write_text(code)
+        yield tree, rust
+
+
+def similar_functions(sources):
+    """jscpd's report of the pairs of production Rust functions with a similar structure.
+
+    Two functions are similar when their syntax trees share 0.8 of their subtrees once
+    local names, field names and literals are taken out; functions under eight lines are
+    not compared. JavaScript is left to the comparison by text: jscpd and lizard do not
+    agree on where its functions begin and end.
+    """
+    with rust_copy(sources) as (tree, _), tempfile.TemporaryDirectory() as output:
+        command = [
+            str(JSCPD),
+            ".",
+            "--format",
+            "rust",
+            "--no-gitignore",
+            "--similarity=0.8",
+            "--min-lines",
+            "8",
+            # No token clones: jscpd reports a pair of functions one covers as that
+            # clone, a span of tokens, instead of as the two functions.
+            "--min-tokens",
+            "1000000",
+            "--reporters",
+            "json",
+            "--output",
+            output,
+        ]
+        run(command, tree)
+        return json.loads((Path(output) / "jscpd-report.json").read_text())
+
+
+def scb(sources):
+    """SCB's informational metrics of production Rust, read from a copy of the blanked sources."""
+    executable = Path(sys.executable).parent / "scb-check"
+    with rust_copy(sources) as (tree, rust):
         command = [
             str(executable),
             "check",
