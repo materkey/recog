@@ -44,6 +44,14 @@ tree as its starting point and pass. When none of the last 100 accepted commits 
 the history, after a rewrite of main, the parent commit is the baseline and the run
 says so in a warning.
 
+The accepted commit is measured again by every run, with the current toolchain. If
+its tests stop passing for a reason outside the code, every push ends in a
+measurement error and no run is accepted any more. The way out is a run started by
+hand: **Actions → CI → Run workflow** on main with `quality_base` set to a commit
+that can be measured (`gh workflow run ci.yml --ref main -f quality_base=<commit>`).
+That run compares with the given commit, says so in a warning, and once it passes
+its head is the accepted commit for later pushes.
+
 A plain `./scripts/check.sh` runs that `--style-only` check against the local
 `origin/main` before its single pytest run. The target ref is used as last
 fetched; a stale ref only widens the compared range. A missing ref,

@@ -516,7 +516,10 @@ def test_ci_when_gate_measures_rust_then_a_pinned_cargo_llvm_cov_and_llvm_tools_
 def test_push_to_main_when_selecting_the_baseline_then_the_script_reads_accepted_runs(workflow):
     step = next(s for s in _steps(workflow) if s.get("name") == "Select quality baseline")
     assert step["run"].strip() == "python scripts/quality_baseline.py"
-    assert set(step["env"]) == {"PR_BASE", "GH_TOKEN", "WORKFLOW_FILE"}
+    assert set(step["env"]) == {"PR_BASE", "QUALITY_BASE_OVERRIDE", "GH_TOKEN", "WORKFLOW_FILE"}
+    assert step["env"]["QUALITY_BASE_OVERRIDE"] == "${{ inputs.quality_base }}"
+    dispatch = workflow[True]["workflow_dispatch"]["inputs"]["quality_base"]
+    assert dispatch["required"] is False
     assert (REPO_ROOT / ".github/workflows" / step["env"]["WORKFLOW_FILE"]) == WORKFLOW
     assert workflow["permissions"] == {"contents": "read", "actions": "read"}
 

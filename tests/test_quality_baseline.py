@@ -19,6 +19,13 @@ def unreachable():
     raise AssertionError("not asked")
 
 
+def test_run_started_by_hand_with_a_baseline_when_selecting_then_that_one_with_a_warning():
+    env = {**MAIN, "QUALITY_BASE_OVERRIDE": "given"}
+    base, warning = baseline.select(env, unreachable, unreachable, unreachable)
+    assert base == "given"
+    assert "given by hand" in warning
+
+
 def test_pull_request_when_selecting_then_its_base_without_asking_for_runs():
     env = {"GITHUB_REF": "refs/pull/7/merge", "PR_BASE": "abc"}
     assert baseline.select(env, unreachable, unreachable, unreachable) == ("abc", None)
@@ -93,7 +100,7 @@ def test_push_to_main_when_run_then_github_env_names_the_accepted_commit(
     assert output.read_text() == f"RECOG_QUALITY_BASE={history[0]}\n"
 
 
-def test_runs_when_asked_then_successful_pushes_to_main_of_this_workflow(monkeypatch):
+def test_runs_when_asked_then_successful_runs_of_main_without_pull_requests(monkeypatch):
     asked = {}
 
     class Response:
@@ -104,7 +111,12 @@ def test_runs_when_asked_then_successful_pushes_to_main_of_this_workflow(monkeyp
             return False
 
         def read(self):
-            return json.dumps({"workflow_runs": [{"head_sha": "b"}, {"head_sha": "a"}]}).encode()
+            runs = [
+                {"head_sha": "c", "event": "pull_request"},
+                {"head_sha": "b", "event": "workflow_dispatch"},
+                {"head_sha": "a", "event": "push"},
+            ]
+            return json.dumps({"workflow_runs": runs}).encode()
 
     def urlopen(request, timeout):
         asked["url"], asked["auth"] = request.full_url, request.get_header("Authorization")
@@ -115,6 +127,6 @@ def test_runs_when_asked_then_successful_pushes_to_main_of_this_workflow(monkeyp
     assert asked["url"].startswith(
         "https://api.github.com/repos/example/recog/actions/workflows/ci.yml/runs?"
     )
-    for query in ("branch=main", "event=push", "status=success"):
+    for query in ("branch=main", "status=success"):
         assert query in asked["url"]
     assert asked["auth"] == "Bearer token"

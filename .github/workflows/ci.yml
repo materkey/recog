@@ -13,6 +13,13 @@ on:
     branches: ["**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      quality_base:
+        description: >-
+          Quality gate baseline (commit) instead of main's last accepted one, for when
+          that commit can no longer be measured; a passing run becomes the accepted one.
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -139,11 +146,13 @@ jobs:
       # The macOS job still builds, lints and tests everything, including the
       # macOS-only code, through check.sh without RECOG_QUALITY_BASE.
       # A push to main is compared with the last commit whose CI passed, so a
-      # failed run stays failed until its regression is fixed (the script says why).
+      # failed run stays failed until its regression is fixed; a run started by
+      # hand may name the baseline (the script says why).
       - name: Select quality baseline
         if: runner.os == 'Linux'
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          QUALITY_BASE_OVERRIDE: ${{ inputs.quality_base }}
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: ci.yml
         shell: bash
