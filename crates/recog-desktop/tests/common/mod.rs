@@ -26,14 +26,60 @@ pub fn repo_root() -> PathBuf {
 /// Ports the tests must never take: the services' and the real inspector's.
 const RESERVED: [u16; 6] = [8765, 8766, 8767, 9080, 9229, 44258];
 
-pub fn free_port() -> u16 {
-    loop {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        if !RESERVED.contains(&port) {
-            return port;
+/// A bound, initially non-listening loopback socket. The fake inspector receives
+/// this very socket on its first signal, so nobody can claim the port in between.
+#[derive(Clone)]
+pub struct ReservedPort {
+    address: std::net::SocketAddr,
+    socket: Arc<Mutex<Option<socket2::Socket>>>,
+}
+
+impl ReservedPort {
+    pub fn new() -> Self {
+        loop {
+            let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+            socket.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+            let address = socket.local_addr().unwrap().as_socket().unwrap();
+            if !RESERVED.contains(&address.port()) {
+                return Self { address, socket: Arc::new(Mutex::new(Some(socket))) };
+            }
         }
     }
+
+    pub fn number(&self) -> u16 {
+        self.address.port()
+    }
+
+    pub fn listen(&self) -> std::net::TcpListener {
+        let socket = self.socket.lock().unwrap().take().expect("test port already handed to a listener");
+        socket.listen(128).unwrap();
+        socket.into()
+    }
+
+    pub fn async_listener(&self) -> tokio::net::TcpListener {
+        let listener = self.listen();
+        listener.set_nonblocking(true).unwrap();
+        tokio::net::TcpListener::from_std(listener).unwrap()
+    }
+
+    /// Our idle socket is already bound on behalf of the fake application. A real
+    /// probe would try to claim it again (and on macOS even a connect can time out).
+    /// After handoff, or for another port, run the unmodified system probe.
+    pub fn configure(&self, mut host: Host) -> Host {
+        host.inspector_port = self.number();
+        let held = self.clone();
+        let system_probe = host.port_available.clone();
+        host.port_available = Arc::new(move |port| {
+            (port == held.number() && held.socket.lock().unwrap().is_some()) || system_probe(port)
+        });
+        host
+    }
+}
+
+/// The ready port exists only in the scripted process table.
+pub fn reserved_host(world: &World, home: &Path) -> Host {
+    let port = ReservedPort::new();
+    port.configure(host(world, port.number(), recog_desktop::host::APP_READY_PORT, home))
 }
 
 pub fn obj(text: &str) -> Value {
@@ -353,7 +399,7 @@ struct InspectorState {
 /// `GET /json/list` and one WebSocket session per evaluation, closed again by the
 /// CLOSE expression (after Node's 100 ms).
 pub struct Inspector {
-    pub port: u16,
+    port: ReservedPort,
     pub world: World,
     pub behaviour: Behaviour,
     /// What arrived: `{"kind": "list"}` and `{"kind": ..., "expression": ...}`.
@@ -368,7 +414,7 @@ fn reply(value: &Value) -> String {
 }
 
 impl Inspector {
-    pub async fn start(port: u16, world: &World, behaviour: Behaviour, pid: i64) -> Arc<Self> {
+    pub async fn start(port: ReservedPort, world: &World, behaviour: Behaviour, pid: i64) -> Arc<Self> {
         let inspector = Arc::new(Self {
             port,
             world: world.clone(),
@@ -412,7 +458,7 @@ impl Inspector {
         if self.state.lock().unwrap_or_else(PoisonError::into_inner).serving.is_some() {
             return;
         }
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", self.port)).await.unwrap();
+        let listener = self.port.async_listener();
         let this = Arc::clone(self);
         let list_this = Arc::clone(self);
         let app = axum::Router::new()
@@ -445,7 +491,7 @@ impl Inspector {
     /// SIGUSR1: the port opens and the process lists it.
     pub async fn open(self: &Arc<Self>) {
         self.listen().await;
-        self.world.set_listening(self.pid(), self.port, true);
+        self.world.set_listening(self.pid(), self.port.number(), true);
     }
 
     /// `inspector.close()`: the port closes and the process no longer lists it.
@@ -453,7 +499,7 @@ impl Inspector {
         if let Some(serving) = self.state.lock().unwrap_or_else(PoisonError::into_inner).serving.take() {
             serving.abort();
         }
-        self.world.set_listening(self.pid(), self.port, false);
+        self.world.set_listening(self.pid(), self.port.number(), false);
     }
 
     pub fn stop(&self) {
@@ -476,9 +522,9 @@ impl Inspector {
     fn list(&self) -> axum::response::Response {
         self.record(py::obj([("kind", Value::from("list"))]));
         if self.behaviour.drop_on_list {
-            self.world.set_listening(self.pid(), self.port, false);
+            self.world.set_listening(self.pid(), self.port.number(), false);
         }
-        let url = |host: &str| format!("ws://{host}:{}/session", self.port);
+        let url = |host: &str| format!("ws://{host}:{}/session", self.port.number());
         let one = py::obj([("webSocketDebuggerUrl", Value::from(url("127.0.0.1")))]);
         let body = match self.behaviour.list.as_str() {
             "two" => Value::Array(vec![one.clone(), one]),

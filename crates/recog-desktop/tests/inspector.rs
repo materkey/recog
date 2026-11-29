@@ -100,8 +100,8 @@ async fn target_list_not_json_or_nobody_listening_when_requested_then_other_fail
     let result = inspector::json_list(port).await;
     // then
     assert_eq!(result, other("Expecting value: line 1 column 1 (char 0)"));
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    assert!(matches!(inspector::json_list(closed).await, Err(Failure::Other(_))));
+    // Port zero cannot be a listening TCP endpoint.
+    assert!(matches!(inspector::json_list(0).await, Err(Failure::Other(_))));
 }
 
 /// A WebSocket peer that reads the evaluation and answers with `replies`, then
@@ -157,7 +157,6 @@ async fn undecodable_or_dropped_replies_when_evaluating_then_other_failures() {
     // then
     assert!(matches!(&undecodable, Err(Failure::Other(m)) if m.starts_with("JSONDecodeError: ")), "{undecodable:?}");
     assert!(matches!(gone, Err(Failure::Other(_))), "{gone:?}");
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let refused = inspector::evaluate(&format!("ws://127.0.0.1:{closed}/x"), "1").await;
+    let refused = inspector::evaluate("ws://127.0.0.1:0/x", "1").await;
     assert!(matches!(refused, Err(Failure::Other(_))), "{refused:?}");
 }

@@ -131,6 +131,8 @@ pub struct Host {
     /// `os.getuid()`.
     pub uid: u32,
     pub inspector_port: u16,
+    /// The operating system probe for a free loopback inspector port.
+    pub port_available: Arc<dyn Fn(u16) -> bool + Send + Sync>,
     pub app_ready_port: u16,
     /// Where `/proc` is (FUSE connection lookup).
     pub proc_root: PathBuf,
@@ -160,6 +162,7 @@ impl Host {
             table,
             uid: nix::unistd::getuid().as_raw(),
             inspector_port: INSPECTOR_PORT,
+            port_available: Arc::new(crate::processes::loopback_port_available),
             app_ready_port: APP_READY_PORT,
             proc_root: PathBuf::from("/proc"),
             home,

@@ -43,7 +43,7 @@ impl Fixture {
     }
 
     fn host(&self, platform: Platform) -> Host {
-        let mut host = host(&self.world, free_port(), free_port(), &self.home);
+        let mut host = reserved_host(&self.world, &self.home);
         host.platform = platform;
         host
     }

@@ -50,7 +50,7 @@ impl Fixture {
 
     /// A Linux host over the world, its clock at 100 s.
     fn host(&self) -> Host {
-        let mut host = host(&self.world, free_port(), free_port(), &self.home);
+        let mut host = reserved_host(&self.world, &self.home);
         host.platform = Platform::Linux;
         host.clock = ScriptedClock::new(100.0, &[0.0]);
         host

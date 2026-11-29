@@ -26,7 +26,7 @@ struct Fixture {
     dir: tempfile::TempDir,
     world: World,
     home: PathBuf,
-    inspector_port: u16,
+    port: ReservedPort,
     ready_port: u16,
 }
 
@@ -36,7 +36,7 @@ impl Fixture {
         let world = World::new(&dir.path().join("world"));
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
-        Self { world, home, inspector_port: free_port(), ready_port: free_port(), dir }
+        Self { world, home, port: ReservedPort::new(), ready_port: recog_desktop::host::APP_READY_PORT, dir }
     }
 
     fn path(&self) -> &Path {
@@ -48,7 +48,7 @@ impl Fixture {
     }
 
     fn host(&self) -> Host {
-        host(&self.world, self.inspector_port, self.ready_port, &self.home)
+        self.port.configure(host(&self.world, self.port.number(), self.ready_port, &self.home))
     }
 
     fn app(&self) -> FakeApp {
@@ -76,7 +76,7 @@ impl Fixture {
     }
 
     async fn inspector(&self, behaviour: Behaviour) -> Arc<Inspector> {
-        Inspector::start(self.inspector_port, &self.world, behaviour, 42).await
+        Inspector::start(self.port.clone(), &self.world, behaviour, 42).await
     }
 }
 
@@ -347,7 +347,7 @@ fn inspector_listener_when_checked_then_owned_only_on_loopback() {
     // given
     let fixture = Fixture::new();
     let host = fixture.host();
-    let port = fixture.inspector_port;
+    let port = fixture.port.number();
     let cases = [
         ("[]".to_owned(), false),
         (format!(r#"[["0.0.0.0", {port}]]"#), false),
@@ -548,11 +548,15 @@ fn live_loopback_or_wildcard_listener_when_port_checked_then_unavailable() {
 }
 
 #[test]
-fn free_ephemeral_port_when_checked_then_available() {
-    // given
-    let mut host = Fixture::new().host();
-    host.inspector_port = free_port();
-    // when / then
+fn port_used_only_by_an_outgoing_connection_when_checked_then_available_for_a_listener() {
+    // Keep the kernel-selected port assigned to a client for the whole probe. A
+    // connected socket refuses incoming connections and allows a reusable bind.
+    let peer = ReservedPort::new().listen();
+    let client = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    client.set_reuse_address(true).unwrap();
+    client.connect(&peer.local_addr().unwrap().into()).unwrap();
+    let mut host = Host::system();
+    host.inspector_port = client.local_addr().unwrap().as_socket().unwrap().port();
     assert!(processes::port_available(&host));
 }
 
@@ -739,15 +743,20 @@ async fn busy_port_then_success_when_observed_across_a_restart_then_retried_once
     let fixture = Fixture::new();
     let app = fixture.app();
     let target = fixture.installed(&app);
-    let busy = std::net::TcpListener::bind(("127.0.0.1", fixture.inspector_port)).unwrap();
+    // Keep our exclusive reservation through both ticks. The observer sees a
+    // foreign owner release it without exposing an unowned port between ticks.
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let occupied = busy.clone();
+    let mut host = fixture.host();
+    host.port_available = Arc::new(move |_| !occupied.load(std::sync::atomic::Ordering::SeqCst));
     let launcher = FakeLauncher::new(attached_answer);
-    let (first_context, _) = context(fixture.host(), launcher.clone());
+    let (first_context, _) = context(host, launcher.clone());
     let first = DesktopIntegration::new(fixture.root(), first_context);
     // when
     first.tick().await.unwrap();
     // then
     assert_eq!(text(&service::status_at(&fixture.root(), now()), "reason").unwrap(), "inspector_port_busy");
-    drop(busy);
+    busy.store(false, std::sync::atomic::Ordering::SeqCst);
     first.tick().await.unwrap();
     assert_eq!(launcher.calls(), [(Some(target.clone()), false)]);
     first.release_lock().await;
@@ -1118,7 +1127,7 @@ async fn foreign_listener_on_the_port_when_attaching_then_no_signal_sent() {
     let fixture = Fixture::new();
     let app = fixture.app();
     let target = fixture.installed(&app);
-    let _foreign = std::net::TcpListener::bind(("127.0.0.1", fixture.inspector_port)).unwrap();
+    let _foreign = fixture.port.listen();
     // when
     let result = worker::attach(&fixture.host(), &fixture.root(), &target).await;
     // then
@@ -1166,7 +1175,7 @@ async fn foreign_or_reused_inspector_when_cleaning_up_then_never_evaluated() {
     // given: the pid listens on the inspector port, but not on loopback only
     let fixture = Fixture::new();
     let host = fixture.host();
-    let port = fixture.inspector_port;
+    let port = fixture.port.number();
     fixture.world.set(&world_of(vec![plain_process(&format!(r#"[["0.0.0.0", {port}]]"#), "{}", r#"["ktalk"]"#)]));
     let operation =
         py::obj([("target", target_42().to_value()), ("endpoint", s(&format!("ws://127.0.0.1:{port}/old")))]);
@@ -1182,7 +1191,7 @@ async fn foreign_or_reused_inspector_when_cleaning_up_then_never_evaluated() {
 async fn opening_phase_when_cleaning_up_then_inspector_never_discovered_or_evaluated() {
     // given
     let fixture = Fixture::new();
-    let port = fixture.inspector_port;
+    let port = fixture.port.number();
     fixture.world.set(&world_of(vec![plain_process(&format!(r#"[["127.0.0.1", {port}]]"#), "{}", r#"["ktalk"]"#)]));
     let inspector = fixture.inspector(Behaviour { listen_from_start: true, ..Behaviour::default() }).await;
     // when
@@ -1315,7 +1324,7 @@ async fn previous_operation_when_attaching_then_identity_and_cleanup_required_be
             &py::obj([("target", old.to_value()), ("phase", s("opened"))]),
         )
         .unwrap();
-        let _busy = std::net::TcpListener::bind(("127.0.0.1", fixture.inspector_port)).unwrap();
+        let _busy = fixture.port.listen();
         // when
         let result = worker::attach(&fixture.host(), &fixture.root(), &target).await;
         // then
@@ -1383,7 +1392,13 @@ async fn attachment_outcome_when_operation_ends_then_cleanup_matches_signal_owne
             // before the signal a replacement.
             *table.started_script.lock().unwrap() = [target.started, target.started, target.started + 1.0].into();
         }
-        let host = host_with(table, &fixture.world, fixture.inspector_port, fixture.ready_port, &fixture.home);
+        let host = fixture.port.configure(host_with(
+            table,
+            &fixture.world,
+            fixture.port.number(),
+            fixture.ready_port,
+            &fixture.home,
+        ));
         // when
         let result = worker::attach(&host, &fixture.root(), &target).await.unwrap();
         // then
@@ -1408,7 +1423,7 @@ async fn ownership_change_when_endpoint_discovered_then_refused() {
     for (never_owned, drop_on_list, expected, large, reason) in cases {
         // given
         let fixture = Fixture::new();
-        let port = fixture.inspector_port;
+        let port = fixture.port.number();
         let listeners = if never_owned { "[]".to_owned() } else { format!(r#"[["127.0.0.1", {port}]]"#) };
         fixture.world.set(&world_of(vec![plain_process(&listeners, "{}", r#"["ktalk"]"#)]));
         let behaviour = Behaviour {
@@ -1439,7 +1454,7 @@ async fn events_or_errors_when_evaluating_then_filtered_and_redacted() {
         let inspector = fixture
             .inspector(Behaviour { identity: identity.into(), listen_from_start: true, ..Behaviour::default() })
             .await;
-        let url = format!("ws://127.0.0.1:{}/session", fixture.inspector_port);
+        let url = format!("ws://127.0.0.1:{}/session", fixture.port.number());
         // when
         let result = recog_desktop::inspector::evaluate(&url, &worker::identity_expression()).await;
         // then
@@ -1456,7 +1471,8 @@ async fn events_or_errors_when_evaluating_then_filtered_and_redacted() {
 #[tokio::test]
 async fn redirecting_listener_when_connecting_then_refused_without_following() {
     // given: the inspector port answers the upgrade with a redirect elsewhere
-    let port = free_port();
+    let listener = ReservedPort::new().async_listener();
+    let port = listener.local_addr().unwrap().port();
     let followed = Arc::new(Mutex::new(false));
     let hit = Arc::clone(&followed);
     let app = axum::Router::new()
@@ -1476,7 +1492,6 @@ async fn redirecting_listener_when_connecting_then_refused_without_following() {
                 async { "other" }
             }),
         );
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let serving = tokio::spawn(async move { axum::serve(listener, app).await });
     // when
     let result = recog_desktop::inspector::evaluate(&format!("ws://127.0.0.1:{port}/x"), "1").await;
@@ -1618,4 +1633,14 @@ async fn target_count_or_result_when_attaching_manually_then_exit_status_reports
         }
         inspector.stop();
     }
+}
+
+#[tokio::test]
+async fn fixture_port_when_another_binder_arrives_before_start_then_the_inspector_still_starts() {
+    let fixture = Fixture::new();
+    let contender = std::net::TcpListener::bind(("127.0.0.1", fixture.port.number()));
+    let inspector = fixture.inspector(Behaviour { listen_from_start: true, ..Behaviour::default() }).await;
+    assert!(recog_desktop::inspector::json_list(fixture.port.number()).await.is_ok());
+    assert_eq!(contender.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+    inspector.stop();
 }

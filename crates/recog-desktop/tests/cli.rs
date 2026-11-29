@@ -107,7 +107,7 @@ impl Side {
     }
 
     fn host(&self) -> Host {
-        let mut host = host(&self.world, free_port(), free_port(), &self.path().join("home"));
+        let mut host = reserved_host(&self.world, &self.path().join("home"));
         // The fake application is built for this platform (a bundle on macOS).
         host.platform = Platform::current();
         host.clock = ScriptedClock::new(4e9 + 1.0, &[0.0]);

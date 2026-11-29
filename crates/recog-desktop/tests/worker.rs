@@ -22,7 +22,7 @@ fn other(message: &str) -> Result<String, Failure> {
 fn inspector_urls_when_validated_then_python_answers() {
     // given
     let dir = tempfile::tempdir().unwrap();
-    let host = host(&World::new(dir.path()), 9229, free_port(), dir.path());
+    let host = host(&World::new(dir.path()), 9229, recog_desktop::host::APP_READY_PORT, dir.path());
     let invalid = || Err(Failure::attach("invalid_inspector_endpoint"));
     let ipv6 = || other("ValueError: Invalid IPv6 URL");
     let in_brackets = || other("ValueError: An IPv4 address cannot be in brackets");
@@ -109,7 +109,7 @@ async fn worker_invocations_when_run_then_exit_status_of_the_outcome() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let host = host(&World::new(&dir.path().join("world")), free_port(), free_port(), &home);
+    let host = reserved_host(&World::new(&dir.path().join("world")), &home);
     let root = dir.path().join("root");
     let file = dir.path().join("file");
     std::fs::write(&file, "").unwrap();

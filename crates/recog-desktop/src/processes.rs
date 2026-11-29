@@ -653,8 +653,12 @@ pub fn owns_inspector(host: &Host, target: &Target) -> Result<bool, PyErr> {
 /// so binding alone would not tell.
 #[must_use]
 pub fn port_available(host: &Host) -> bool {
+    (host.port_available)(host.inspector_port)
+}
+
+pub(crate) fn loopback_port_available(port: u16) -> bool {
     use std::net::{Ipv4Addr, SocketAddr};
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, host.inspector_port));
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     match std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(200)) {
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
         _ => return false,
