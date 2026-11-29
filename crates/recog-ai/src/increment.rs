@@ -356,7 +356,7 @@ fn user_name(meta: &Value, participant_id: Option<&str>) -> Result<String> {
 fn participant_names(meta: &Value) -> Result<Vec<String>> {
     let mut names = Vec::new();
     if let Some(map) = participants(meta)? {
-        for (pid, info) in map {
+        for (pid, info) in map.iter() {
             object(info)?;
             names.push(field_or(info, "name", pid)?);
         }

@@ -68,7 +68,7 @@ fn known_fields<'a>(value: &'a Value, allowed: &[&str], label: &str) -> Result<&
 pub fn validate_models(value: &Value) -> Result<IndexMap<String, String>> {
     let map = known_fields(value, &PROVIDERS, "models")?;
     let mut normalized = IndexMap::new();
-    for (provider, model) in map {
+    for (provider, model) in map.iter() {
         let Some(model) = model.as_str() else {
             return Err(value_error("Model must be text"));
         };
@@ -365,7 +365,7 @@ impl AiSettingsStore {
             }
         }
         if let Some(saved) = saved {
-            for (provider, model) in saved {
+            for (provider, model) in saved.iter() {
                 models.insert(provider.clone(), model.as_str().unwrap_or_default().to_owned());
             }
         }
@@ -849,7 +849,7 @@ fn validate_tasks(tasks: &Value) -> Result<()> {
         Value::Object(tasks) if tasks.len() <= MAX_TASKS => tasks,
         _ => return Err(value_error("Invalid task overrides")),
     };
-    for (task_id, values) in tasks {
+    for (task_id, values) in tasks.iter() {
         if !Value::Object(task_values(task_id, values)?).py_eq(values) {
             return Err(value_error("Noncanonical task override"));
         }

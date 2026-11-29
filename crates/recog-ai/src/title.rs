@@ -187,7 +187,7 @@ fn names(meta: &Value, local_only: bool) -> Result<Vec<String>> {
     };
     let participants = participants.as_object().ok_or_else(|| AiError::no_get(participants.type_name()))?;
     let mut names = Vec::new();
-    for (pid, info) in participants {
+    for (pid, info) in participants.iter() {
         if info.as_object().is_none() {
             return Err(AiError::no_get(info.type_name()));
         }

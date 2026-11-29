@@ -126,16 +126,6 @@ impl IntoIterator for Map {
     }
 }
 
-impl<'a> IntoIterator for &'a Map {
-    type Item = (&'a String, &'a Value);
-    type IntoIter =
-        std::iter::Map<std::slice::Iter<'a, (String, Value)>, fn(&'a (String, Value)) -> (&'a String, &'a Value)>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter().map(|(k, v)| (k, v))
-    }
-}
-
 /// `d[key]`; `None` for a missing key, which the callers have checked for.
 impl std::ops::Index<&str> for Map {
     type Output = Value;
