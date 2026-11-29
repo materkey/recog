@@ -340,24 +340,11 @@ fn run_replay(args: &ReplayArgs, config: &InstallConfig, environ: &Environ) -> i
 /// `main()` of `recog/cli.py`: the exit code.
 #[must_use]
 pub fn main(argv: &[String]) -> i32 {
-    let mut repo_root = repo_root();
-    let package_root = repo_root.clone();
-    if recog_install::distribution::is_release(&package_root) {
-        let home = std::env::home_dir().unwrap_or_default();
-        repo_root = recog_install::distribution::runtime(&home);
-    }
+    let package_root = repo_root();
+    let repo_root = installation_root(&package_root);
     let mut environ: Environ = std::env::vars().collect();
-    // Migration must also work when the two data roots currently conflict.
-    // Its destination comes from the calling environment, before loading .env.
-    if let Some((name, args)) = argv.split_first()
-        && name == "migrate-data"
-    {
-        return install::migrate(&repo_root, &environ, args);
-    }
-    if argv.first().is_some_and(|a| a == "service")
-        && argv.get(1).is_some_and(|a| matches!(a.as_str(), "stop" | "uninstall"))
-    {
-        return services::command(&repo_root, &InstallConfig::default(), &environ, &argv[1..]);
+    if let Some(code) = without_configuration(argv, &repo_root, &environ) {
+        return code;
     }
     match load_command(argv, &repo_root, &mut environ) {
         Ok((Command::Setup(args, false), config)) if recog_install::distribution::is_release(&package_root) => {
@@ -366,6 +353,28 @@ pub fn main(argv: &[String]) -> i32 {
 
         Ok((command, config)) => run_command(command, &config, &environ, &repo_root),
         Err(code) => code,
+    }
+}
+
+/// A release installs into the user's runtime directory; a checkout is its own root.
+fn installation_root(package_root: &Path) -> PathBuf {
+    if recog_install::distribution::is_release(package_root) {
+        let home = std::env::home_dir().unwrap_or_default();
+        return recog_install::distribution::runtime(&home);
+    }
+    package_root.to_path_buf()
+}
+
+/// The commands that run before the configuration loads, and their exit code.
+fn without_configuration(argv: &[String], repo_root: &Path, environ: &Environ) -> Option<i32> {
+    match argv {
+        // Migration must also work when the two data roots currently conflict.
+        // Its destination comes from the calling environment, before loading .env.
+        [name, args @ ..] if name == "migrate-data" => Some(install::migrate(repo_root, environ, args)),
+        [name, action, ..] if name == "service" && matches!(action.as_str(), "stop" | "uninstall") => {
+            Some(services::command(repo_root, &InstallConfig::default(), environ, &argv[1..]))
+        }
+        _ => None,
     }
 }
 
@@ -404,28 +413,59 @@ fn run_command(command: Command, config: &InstallConfig, environ: &Environ, repo
         Command::Meetings(meetings) => run_meetings(&meetings, config, environ, repo_root),
         Command::Replay(replay) => run_replay(&replay, config, environ),
         Command::Desktop(args) => install::desktop(repo_root, &args),
-        Command::ServiceRender(dir) => match install::render_units(repo_root, environ, Path::new(&dir)) {
-            Ok(paths) => {
-                for path in paths {
-                    println!("{}", path.display());
-                }
-                0
-            }
-            Err(message) => {
-                eprintln!("{message}");
-                1
-            }
-        },
+        other => run_installation(other, config, environ, repo_root),
+    }
+}
+
+/// The commands that install, update and check the installation.
+fn run_installation(command: Command, config: &InstallConfig, environ: &Environ, repo_root: &Path) -> i32 {
+    match command {
+        Command::ServiceRender(dir) => render_units(repo_root, environ, Path::new(&dir)),
         Command::Service(args) => services::command(repo_root, config, environ, &args),
         Command::Setup(args, built) => exit_code(setup::setup(repo_root, config, environ, &args, built)),
         Command::Update(args) => exit_code(setup::update(repo_root, config, environ, &args)),
+        other => run_tool(other, config, environ, repo_root),
+    }
+}
+
+/// The commands that inspect or back up the installation, or start the Copilot.
+fn run_tool(command: Command, config: &InstallConfig, environ: &Environ, repo_root: &Path) -> i32 {
+    match command {
         Command::Doctor => services::command(repo_root, config, environ, &["doctor".into()]),
         Command::Backup(args) => install::backup(repo_root, environ, &args),
         Command::Copilot => install::copilot(repo_root),
-        Command::Check => install::print(install::check(repo_root, config, environ)),
-        Command::Config(query) => install::print(install::config(query, repo_root, config, environ)),
-        Command::Launcher => install::print(install::launcher(repo_root, config)),
-        Command::Prefetch => install::print(install::prefetch(config.asr.model)),
+        other => install::print(installation_report(other, config, environ, repo_root)),
+    }
+}
+
+/// The commands that answer with printed lines and a status.
+fn installation_report(
+    command: Command,
+    config: &InstallConfig,
+    environ: &Environ,
+    repo_root: &Path,
+) -> meetings::Printed {
+    match command {
+        Command::Check => install::check(repo_root, config, environ),
+        Command::Config(query) => install::config(query, repo_root, config, environ),
+        Command::Launcher => install::launcher(repo_root, config),
+        _ => install::prefetch(config.asr.model),
+    }
+}
+
+/// `recog service render DIR`: each unit written, one per line.
+fn render_units(repo_root: &Path, environ: &Environ, dir: &Path) -> i32 {
+    match install::render_units(repo_root, environ, dir) {
+        Ok(paths) => {
+            for path in paths {
+                println!("{}", path.display());
+            }
+            0
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            1
+        }
     }
 }
 

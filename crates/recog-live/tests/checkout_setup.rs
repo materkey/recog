@@ -140,3 +140,51 @@ fn active_conference_when_updating_or_installing_then_checkout_and_binaries_stay
         assert!(!root.join("bin").exists());
     }
 }
+
+#[test]
+fn checkout_when_updated_then_it_fast_forwards_shows_the_changelog_and_sets_up_again() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let stubs = dir.path().join("stubs");
+    for path in [&stubs, &root.join("crates/recog-live"), &root.join("bin")] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(root.join("crates/recog-live/Cargo.toml"), "").unwrap();
+    common::place_recog(&root.join("bin/recog"));
+    write_exec(&stubs.join("cargo"), "#!/bin/sh\necho \"cargo $*\" >> \"$LOG\"\n");
+    let log = dir.path().join("log");
+    let run = |rev_parse_rc: &str| {
+        write_exec(
+            &stubs.join("git"),
+            &format!(
+                "#!/bin/sh\necho \"git $*\" >> \"$LOG\"\n[ \"$1\" = rev-parse ] && echo 0abc && exit {rev_parse_rc}\nexit 0\n"
+            ),
+        );
+        Command::new(root.join("bin/recog"))
+            .arg("update")
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("HOME", dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", stubs.display()))
+            .env("SVC_UNIT_DIR", dir.path().join("units"))
+            .env("RECOG_DATA_DIR", dir.path().join("data"))
+            .env("LOG", &log)
+            .output()
+            .unwrap()
+    };
+    // when
+    let updated = run("0");
+    let calls = fs::read_to_string(&log).unwrap();
+    fs::remove_file(&log).unwrap();
+    let unresolved = run("1");
+    // then
+    assert!(updated.status.success(), "{}", String::from_utf8_lossy(&updated.stderr));
+    assert_eq!(
+        calls,
+        "git rev-parse HEAD\ngit pull --ff-only\ngit diff --no-color --unified=0 0abc HEAD -- CHANGELOG.md\ncargo setup\n"
+    );
+    assert!(!unresolved.status.success());
+    assert!(String::from_utf8_lossy(&unresolved.stderr).contains("Cannot resolve checkout revision"));
+    assert_eq!(fs::read_to_string(&log).unwrap(), "git rev-parse HEAD\n");
+}

@@ -50,22 +50,52 @@ pub fn print(outcome: Printed) -> i32 {
     outcome.code
 }
 
+const BACKUP_HELP: &str = "usage: recog backup [--dest DIR] [--remote HOST:DIR] [--with-logs]";
+const MIGRATE_HELP: &str = "usage: recog migrate-data [--apply]\nStop services and manual writers before --apply.";
+
+/// What the arguments of a command ask for.
+#[derive(Debug, PartialEq)]
+enum Parsed<T> {
+    Run(T),
+    Help,
+    Usage,
+}
+
 pub(super) fn backup(root: &Path, env: &Environ, args: &[String]) -> i32 {
-    const HELP: &str = "usage: recog backup [--dest DIR] [--remote HOST:DIR] [--with-logs]";
     let home = recog_core::paths::expanduser("~", env);
-    let mut opts = recog_install::backup::Backup::new(&home);
+    let opts = match backup_options(recog_install::backup::Backup::new(&home), args) {
+        Parsed::Run(opts) => opts,
+        other => return usage(&other, BACKUP_HELP),
+    };
+    let config = install_config::config_path(root, env);
+    let done = super::data_dir(root, env)
+        .and_then(|data| recog_install::backup::snapshot(root, &data, &config, &opts).map_err(|e| e.to_string()));
+    if let Err(e) = done {
+        eprintln!("Backup failed: {e}");
+        return 1;
+    }
+    0
+}
+
+/// Help on stdout and status 0, or a usage error on stderr and status 2.
+fn usage<T>(parsed: &Parsed<T>, help: &str) -> i32 {
+    if matches!(parsed, Parsed::Help) {
+        println!("{help}");
+        return 0;
+    }
+    eprintln!("{help}");
+    2
+}
+
+fn backup_options(mut opts: recog_install::backup::Backup, args: &[String]) -> Parsed<recog_install::backup::Backup> {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--with-logs" => opts.with_logs = true,
-            "-h" | "--help" => {
-                println!("{HELP}");
-                return 0;
-            }
+            "-h" | "--help" => return Parsed::Help,
             "--dest" | "--remote" => {
                 let Some(value) = it.next().filter(|s| !s.is_empty() && !s.starts_with("--")) else {
-                    eprintln!("{HELP}");
-                    return 2;
+                    return Parsed::Usage;
                 };
                 if arg == "--dest" {
                     opts.destination = value.into();
@@ -73,53 +103,23 @@ pub(super) fn backup(root: &Path, env: &Environ, args: &[String]) -> i32 {
                     opts.remote = Some(value.clone());
                 }
             }
-            _ => {
-                eprintln!("{HELP}");
-                return 2;
-            }
+            _ => return Parsed::Usage,
         }
     }
-    let config = install_config::config_path(root, env);
-    match super::data_dir(root, env)
-        .and_then(|data| recog_install::backup::snapshot(root, &data, &config, &opts).map_err(|e| e.to_string()))
-    {
-        Ok(()) => 0,
-        Err(e) => {
-            eprintln!("Backup failed: {e}");
-            1
-        }
-    }
+    Parsed::Run(opts)
 }
 
 pub(super) fn migrate(repo: &Path, environ: &Environ, args: &[String]) -> i32 {
-    const HELP: &str = "usage: recog migrate-data [--apply]\nStop services and manual writers before --apply.";
-    let apply = match args {
-        [] => false,
-        [arg] if arg == "--apply" => true,
-        [arg] if arg == "--help" || arg == "-h" => {
-            println!("{HELP}");
-            return 0;
-        }
-        _ => {
-            eprintln!("{HELP}");
-            return 2;
-        }
+    let apply = match migrate_options(args) {
+        Parsed::Run(apply) => apply,
+        other => return usage(&other, MIGRATE_HELP),
     };
     let moves = recog_core::data_dir::data_dir_target(environ)
         .map_err(|e| e.to_string())
         .and_then(|target| recog_install::migrate::migrate(repo, &target, apply).map_err(|e| e.to_string()));
     match moves {
         Ok(moves) => {
-            for (source, dest) in &moves {
-                println!("{} {} -> {}", if apply { "Moved" } else { "Would move" }, source.display(), dest.display());
-            }
-            if moves.is_empty() {
-                println!("No legacy data to move.");
-            } else if apply {
-                println!("Reinstall and restart the services to use the new paths.");
-            } else {
-                println!("Dry run only. Stop services and manual writers, then repeat with --apply.");
-            }
+            print!("{}", migration_report(&moves, apply));
             0
         }
         Err(message) => {
@@ -127,6 +127,28 @@ pub(super) fn migrate(repo: &Path, environ: &Environ, args: &[String]) -> i32 {
             1
         }
     }
+}
+
+fn migrate_options(args: &[String]) -> Parsed<bool> {
+    match args {
+        [] => Parsed::Run(false),
+        [arg] if arg == "--apply" => Parsed::Run(true),
+        [arg] if arg == "--help" || arg == "-h" => Parsed::Help,
+        _ => Parsed::Usage,
+    }
+}
+
+/// Each move, then what to do next.
+fn migration_report(moves: &[(PathBuf, PathBuf)], apply: bool) -> String {
+    let verb = if apply { "Moved" } else { "Would move" };
+    let mut report: String =
+        moves.iter().map(|(source, dest)| line(format!("{verb} {} -> {}", source.display(), dest.display()))).collect();
+    report.push_str(&line(match (moves.is_empty(), apply) {
+        (true, _) => "No legacy data to move.",
+        (false, true) => "Reinstall and restart the services to use the new paths.",
+        (false, false) => "Dry run only. Stop services and manual writers, then repeat with --apply.",
+    }));
+    report
 }
 
 pub(super) fn service_backend() -> Result<recog_install::units::Backend, String> {
@@ -175,43 +197,49 @@ fn data_dir(repo_root: &Path, environ: &Environ, warnings: &mut String) -> Resul
 /// process runs ASR on wavo, which is part of the binary, for any other backend.
 #[must_use]
 pub fn check(repo_root: &Path, config: &InstallConfig, environ: &Environ) -> Printed {
-    let runtime = &config.install.runtime;
-    if runtime == "python" {
-        return printed(
-            line(
-                r#"[install] runtime = "python" is no longer available: recog installs without Python; delete the key"#,
-            ),
-            "",
-            1,
-        );
-    }
-    if runtime != "rust" {
-        let repr = recog_core::py::repr(runtime);
-        return printed(line(format!(r#"[install] runtime must be "rust", not {repr}"#)), "", 1);
+    if let Some(problem) = runtime_problem(&config.install.runtime) {
+        return printed(line(problem), "", 1);
     }
     let mut warnings = String::new();
-    let data_dir = match data_dir(repo_root, environ, &mut warnings) {
-        Ok(dir) => dir,
-        Err(e) => return printed(line(e), warnings, 1),
-    };
-    if let Err(e) = UserProfileStore::new(&data_dir).read() {
-        return printed(line(format!("Invalid user profile: {e}")), warnings, 1);
+    let problem = data_dir(repo_root, environ, &mut warnings)
+        .and_then(|dir| settings_problem(repo_root, &dir, config).map_or(Ok(()), Err));
+    match problem {
+        Ok(()) => printed("", warnings, 0),
+        Err(problem) => printed(line(problem), warnings, 1),
     }
-    if let Err(e) = AiSettingsStore::new(&data_dir, Some(prompts_dir(repo_root))).read() {
-        return printed(line(format!("Invalid AI settings: {e}")), warnings, 1);
+}
+
+fn runtime_problem(runtime: &str) -> Option<String> {
+    if runtime == "python" {
+        return Some(
+            r#"[install] runtime = "python" is no longer available: recog installs without Python; delete the key"#
+                .into(),
+        );
+    }
+    let repr = recog_core::py::repr(runtime);
+    (runtime != "rust").then(|| format!(r#"[install] runtime must be "rust", not {repr}"#))
+}
+
+/// The first setting under the data directory or in the configuration that cannot serve.
+fn settings_problem(repo_root: &Path, data_dir: &Path, config: &InstallConfig) -> Option<String> {
+    if let Err(e) = UserProfileStore::new(data_dir).read() {
+        return Some(format!("Invalid user profile: {e}"));
+    }
+    if let Err(e) = AiSettingsStore::new(data_dir, Some(prompts_dir(repo_root))).read() {
+        return Some(format!("Invalid AI settings: {e}"));
     }
     for (provider, model) in [("claude", &config.ai.claude_model), ("codex", &config.ai.codex_model)] {
         if let Err(e) = validate_models(&json::object([(provider, Json::from(model.as_str()))])) {
-            return printed(line(format!("Invalid [ai] {provider}_model: {e}")), warnings, 1);
+            return Some(format!("Invalid [ai] {provider}_model: {e}"));
         }
     }
-    if config.asr.backend == "remote" && recog_core::py::strip(&config.asr.remote_url).is_empty() {
-        let problem = "RECOG_ASR_BACKEND=remote but RECOG_ASR_REMOTE_URL is empty — add the gateway URL as [asr] \
-                       remote_url to config.toml (build_asr() refuses to fall back to the local model silently: \
-                       different RAM and latency)";
-        return printed(line(problem), warnings, 1);
-    }
-    printed("", warnings, 0)
+    let remote_without_url = config.asr.backend == "remote" && recog_core::py::strip(&config.asr.remote_url).is_empty();
+    remote_without_url.then(|| {
+        "RECOG_ASR_BACKEND=remote but RECOG_ASR_REMOTE_URL is empty — add the gateway URL as [asr] \
+         remote_url to config.toml (build_asr() refuses to fall back to the local model silently: \
+         different RAM and latency)"
+            .into()
+    })
 }
 
 /// `recog config <query>`: one value on stdout.
@@ -401,6 +429,85 @@ mod tests {
 
     fn environ(pairs: &[(&str, &str)]) -> Environ {
         pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    fn backup_defaults() -> recog_install::backup::Backup {
+        recog_install::backup::Backup::new(Path::new("/home/example"))
+    }
+
+    #[test]
+    fn backup_arguments_when_parsed_then_destination_remote_and_logs_are_set() {
+        let Parsed::Run(opts) =
+            backup_options(backup_defaults(), &args(&["--dest", "/b", "--remote", "host:dir", "--with-logs"]))
+        else {
+            panic!("not parsed")
+        };
+        assert_eq!(opts.destination, Path::new("/b"));
+        assert_eq!(opts.remote.as_deref(), Some("host:dir"));
+        assert!(opts.with_logs);
+    }
+
+    #[test]
+    fn backup_arguments_when_help_or_malformed_then_help_or_usage() {
+        assert!(matches!(backup_options(backup_defaults(), &args(&["-h"])), Parsed::Help));
+        for bad in [&["--dest"][..], &["--dest", "--with-logs"], &["--remote", ""], &["--nope"]] {
+            assert!(matches!(backup_options(backup_defaults(), &args(bad)), Parsed::Usage), "{bad:?}");
+        }
+        assert_eq!(backup(Path::new("/"), &environ(&[]), &args(&["--help"])), 0);
+        assert_eq!(backup(Path::new("/"), &environ(&[]), &args(&["--nope"])), 2);
+    }
+
+    #[test]
+    fn data_outside_the_destination_when_backed_up_then_status_0_and_a_refused_destination_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("privacy.json"), "{}").unwrap();
+        let env = environ(&[("RECOG_DATA_DIR", data.to_str().unwrap()), ("HOME", dir.path().to_str().unwrap())]);
+        let dest = dir.path().join("backup");
+        assert_eq!(backup(dir.path(), &env, &args(&["--dest", dest.to_str().unwrap()])), 0);
+        assert!(dest.join("privacy.json").is_file());
+        assert_eq!(backup(dir.path(), &env, &args(&["--dest", data.to_str().unwrap()])), 1);
+    }
+
+    #[test]
+    fn migrate_arguments_when_parsed_then_dry_run_apply_help_or_usage() {
+        assert_eq!(migrate_options(&args(&[])), Parsed::Run(false));
+        assert_eq!(migrate_options(&args(&["--apply"])), Parsed::Run(true));
+        assert_eq!(migrate_options(&args(&["--help"])), Parsed::Help);
+        assert_eq!(migrate_options(&args(&["--apply", "--apply"])), Parsed::Usage);
+        assert_eq!(migrate(Path::new("/"), &environ(&[]), &args(&["-h"])), 0);
+        assert_eq!(migrate(Path::new("/"), &environ(&[]), &args(&["--now"])), 2);
+    }
+
+    #[test]
+    fn legacy_entries_when_migrated_or_planned_then_each_move_and_the_next_step() {
+        let moves = [(PathBuf::from("/repo/meetings"), PathBuf::from("/data/meetings"))];
+        assert_eq!(
+            migration_report(&moves, false),
+            "Would move /repo/meetings -> /data/meetings\n\
+             Dry run only. Stop services and manual writers, then repeat with --apply.\n"
+        );
+        assert!(migration_report(&moves, true).ends_with("Reinstall and restart the services to use the new paths.\n"));
+        assert_eq!(migration_report(&[], true), "No legacy data to move.\n");
+    }
+
+    #[test]
+    fn checkout_with_legacy_data_when_migrated_then_it_is_listed_and_moved_with_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("meetings")).unwrap();
+        let target = dir.path().join("data");
+        let env = environ(&[("RECOG_DATA_DIR", target.to_str().unwrap()), ("HOME", dir.path().to_str().unwrap())]);
+        assert_eq!(migrate(&repo, &env, &[]), 0);
+        assert!(repo.join("meetings").is_dir());
+        assert_eq!(migrate(&repo, &env, &args(&["--apply"])), 0);
+        assert!(target.join("meetings").is_dir() && !repo.join("meetings").exists());
+        assert_eq!(migrate(&repo, &environ(&[("RECOG_DATA_DIR", "relative")]), &[]), 1);
     }
 
     #[test]

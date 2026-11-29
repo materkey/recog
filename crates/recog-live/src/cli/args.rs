@@ -560,24 +560,14 @@ pub fn parse(argv: &[String], mic_default: &str) -> Result<Command, Exit> {
         "meetings" => parse_meetings(rest),
         "replay" => parse_replay(rest),
         "desktop" => Ok(Command::Desktop(rest.to_vec())),
-        "service" => match rest {
-            [action, dir] if action == "render" && !dir.starts_with('-') => Ok(Command::ServiceRender(dir.clone())),
-            [flag] if matches!(flag.as_str(), "-h" | "--help") => {
-                Err(Exit { stdout: format!("{SERVICE_USAGE}\n"), stderr: String::new(), code: 0 })
-            }
-            [action, flag] if action == "render" && matches!(flag.as_str(), "-h" | "--help") => {
-                Err(Exit { stdout: "usage: recog service render DIR\n".into(), stderr: String::new(), code: 0 })
-            }
-            [action, ..]
-                if matches!(
-                    action.as_str(),
-                    "install" | "uninstall" | "status" | "start" | "stop" | "restart" | "logs" | "debug"
-                ) =>
-            {
-                Ok(Command::Service(rest.to_vec()))
-            }
-            _ => Err(error(SERVICE_USAGE, "recog service", "expected a service command")),
-        },
+        "service" => parse_service(rest),
+        _ => parse_installation(first, rest),
+    }
+}
+
+/// The commands that install, update and check the installation.
+fn parse_installation(first: &str, rest: &[String]) -> Result<Command, Exit> {
+    match first {
         "setup" | "__install-built" => Ok(Command::Setup(rest.to_vec(), first == "__install-built")),
         "update" => Ok(Command::Update(rest.to_vec())),
         "doctor" => parse_bare(rest, "usage: recog doctor [-h]", "Проверить готовность установки", Command::Doctor),
@@ -590,6 +580,36 @@ pub fn parse(argv: &[String], mic_default: &str) -> Result<Command, Exit> {
         other => Err(unknown_command(other)),
     }
 }
+
+fn is_help(flag: &str) -> bool {
+    matches!(flag, "-h" | "--help")
+}
+
+fn parse_service(rest: &[String]) -> Result<Command, Exit> {
+    match rest {
+        [action, tail @ ..] if action == "render" => parse_render(tail),
+        [flag] if is_help(flag) => Err(Exit { stdout: format!("{SERVICE_USAGE}\n"), stderr: String::new(), code: 0 }),
+        [action, ..] if SERVICE_ACTIONS.contains(&action.as_str()) => Ok(Command::Service(rest.to_vec())),
+        _ => Err(service_usage_error()),
+    }
+}
+
+/// `recog service render DIR`, which writes the units and touches no service.
+fn parse_render(tail: &[String]) -> Result<Command, Exit> {
+    match tail {
+        [dir] if !dir.starts_with('-') => Ok(Command::ServiceRender(dir.clone())),
+        [flag] if is_help(flag) => {
+            Err(Exit { stdout: "usage: recog service render DIR\n".into(), stderr: String::new(), code: 0 })
+        }
+        _ => Err(service_usage_error()),
+    }
+}
+
+fn service_usage_error() -> Exit {
+    error(SERVICE_USAGE, "recog service", "expected a service command")
+}
+
+const SERVICE_ACTIONS: [&str; 8] = ["install", "uninstall", "status", "start", "stop", "restart", "logs", "debug"];
 
 /// An installation helper without arguments.
 fn parse_helper(name: &str, rest: &[String]) -> Result<Command, Exit> {

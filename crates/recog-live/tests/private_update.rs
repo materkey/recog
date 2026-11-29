@@ -61,3 +61,54 @@ esac
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Install GitHub CLI"));
     assert_eq!(fs::read_to_string(root.join("recog-release")).unwrap(), "v1.0.0");
 }
+
+fn stub(path: &std::path::Path, script: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn homebrew_release_when_updating_then_the_formula_is_upgraded_and_its_setup_runs() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("home/.local/share/recog/runtime");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::write(root.join("recog-release"), "v1.0.0").unwrap();
+    fs::write(root.join("recog-homebrew"), "").unwrap();
+    common::place_recog(&root.join("bin/recog"));
+    let stubs = dir.path().join("stubs");
+    let prefix = dir.path().join("Cellar/recog");
+    stub(&prefix.join("libexec/bin/recog"), "#!/bin/sh\necho \"new $*\" >> \"$LOG\"\n");
+    let log = dir.path().join("log");
+    let run = |prefix_rc: &str| {
+        stub(
+            &stubs.join("brew"),
+            &format!(
+                "#!/bin/sh\necho \"brew $*\" >> \"$LOG\"\n[ \"$1\" = --prefix ] && echo \"$PREFIX\" && exit {prefix_rc}\nexit 0\n"
+            ),
+        );
+        Command::new(root.join("bin/recog"))
+            .arg("update")
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("PATH", format!("{}:/usr/bin:/bin", stubs.display()))
+            .env("HOME", dir.path().join("home"))
+            .env("SVC_UNIT_DIR", dir.path().join("units"))
+            .env("LOG", &log)
+            .env("PREFIX", &prefix)
+            .output()
+            .unwrap()
+    };
+    // when
+    let updated = run("0");
+    let calls = fs::read_to_string(&log).unwrap();
+    fs::remove_file(&log).unwrap();
+    let lost = run("1");
+    // then
+    assert!(updated.status.success(), "{}", String::from_utf8_lossy(&updated.stderr));
+    assert_eq!(calls, "brew update\nbrew upgrade materkey/apps/recog\nbrew --prefix recog\nnew setup\n");
+    assert!(!lost.status.success());
+    assert!(String::from_utf8_lossy(&lost.stderr).contains("Cannot locate the Homebrew installation"));
+    assert!(!fs::read_to_string(&log).unwrap().contains("new setup"));
+}
