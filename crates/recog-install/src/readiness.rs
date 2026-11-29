@@ -70,15 +70,18 @@ pub fn permission_checks(root: &Path, backend: Backend, zoom: bool) -> Vec<Check
     let mut rows = capture_grants(crate::permissions::probe(root, None));
     if zoom {
         let app = root.join(recog_zoom::helper_app::HELPER_APP);
-        let result = recog_zoom::helper_link::accessibility(&app, false);
-        rows.push(Check {
-            name: "Recog Zoom Helper — Универсальный доступ".into(),
-            ready: matches!(result, Ok(true)),
-            required: false,
-            hint: result.err().map_or_else(|| "recog setup --permissions".into(), |e| e.to_string()),
-        });
+        rows.push(zoom_check(recog_zoom::helper_link::accessibility(&app, false)));
     }
     rows
+}
+
+fn zoom_check<E: std::fmt::Display>(result: Result<bool, E>) -> Check {
+    Check {
+        name: "Recog Zoom Helper — Универсальный доступ".into(),
+        ready: matches!(result, Ok(true)),
+        required: false,
+        hint: result.err().map_or_else(|| "recog setup --permissions".into(), |e| e.to_string()),
+    }
 }
 
 fn capture_grants(probe: std::io::Result<crate::permissions::Grants>) -> Vec<Check> {
@@ -112,6 +115,24 @@ mod tests {
         }
         let failed = capture_grants(Err(std::io::Error::other("launcher unavailable")));
         assert!(!failed[0].ready && failed[0].hint.contains("unavailable"));
+    }
+
+    #[test]
+    fn macos_without_the_probe_when_checking_permissions_then_one_missing_row_and_none_on_linux() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(permission_checks(dir.path(), Backend::Systemd, true).is_empty());
+        let rows = permission_checks(dir.path(), Backend::Launchd, false);
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].ready && rows[0].hint.contains("recog setup"));
+    }
+
+    #[test]
+    fn zoom_helper_answers_when_reporting_then_only_a_trusted_helper_is_ready() {
+        assert!(zoom_check(Ok::<_, String>(true)).ready);
+        let untrusted = zoom_check(Ok::<_, String>(false));
+        assert!(!untrusted.ready && !untrusted.required && untrusted.hint.contains("--permissions"));
+        let failed = zoom_check(Err("helper exited"));
+        assert!(!failed.ready && failed.hint == "helper exited");
     }
 
     #[test]

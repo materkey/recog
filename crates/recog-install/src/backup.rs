@@ -60,25 +60,30 @@ fn private_copy(source: &Path, dest: &Path) -> io::Result<()> {
 pub fn snapshot(repo: &Path, data: &Path, config: &Path, opts: &Backup) -> io::Result<()> {
     let dest = paths::resolve(&opts.destination);
     let data = paths::resolve(data);
-    if dest == data
-        || dest == paths::resolve(repo)
-        || ["meetings", "logs"].iter().any(|name| dest.starts_with(data.join(name)))
-    {
+    if inside_copied_data(&dest, &data, repo) {
         return Err(io::Error::other("Choose a backup destination outside the data being copied"));
     }
     paths::mkdir_parents(&dest, 0o700)?;
     for path in data_dir::data_entries(&data) {
-        let name = path.file_name().expect("data entry");
-        let target = dest.join(name);
-        if path.is_dir() && (name == "meetings" || (name == "logs" && opts.with_logs)) {
-            if target.is_symlink() {
-                return Err(io::Error::other(format!("Refusing linked backup destination {}", target.display())));
-            }
-            rsync(&path, target.as_os_str(), false)?;
-        } else if path.is_file() && name != "meetings" && name != "logs" {
-            private_copy(&path, &target)?;
-        }
+        copy_entry(&path, &dest, opts.with_logs)?;
     }
+    copy_settings(repo, config, &dest)?;
+    compare_meetings(&data, &dest)?;
+    if let Some(remote) = &opts.remote {
+        rsync(&dest, remote.as_ref(), true)?;
+    }
+    println!("Snapshot: {}", dest.display());
+    Ok(())
+}
+
+fn inside_copied_data(dest: &Path, data: &Path, repo: &Path) -> bool {
+    dest == data
+        || dest == paths::resolve(repo)
+        || ["meetings", "logs"].iter().any(|name| dest.starts_with(data.join(name)))
+}
+
+/// The settings kept outside the data directory, each as a private file.
+fn copy_settings(repo: &Path, config: &Path, dest: &Path) -> io::Result<()> {
     for (src, name) in [
         (repo.join(".env"), "env.backup"),
         (repo.join("recog/web/.env"), "frontend-env.backup"),
@@ -88,6 +93,36 @@ pub fn snapshot(repo: &Path, data: &Path, config: &Path, opts: &Backup) -> io::R
             private_copy(&src, &dest.join(name))?;
         }
     }
+    Ok(())
+}
+
+/// The meetings (and the logs when asked) are synchronized directories, every
+/// other entry of the data directory a private file.
+fn copy_entry(path: &Path, dest: &Path, with_logs: bool) -> io::Result<()> {
+    let name = path.file_name().expect("data entry");
+    let target = dest.join(name);
+    if path.is_dir() && synchronized(name, with_logs) {
+        return sync_tree(path, &target);
+    }
+    if path.is_file() && name != "meetings" && name != "logs" {
+        private_copy(path, &target)?;
+    }
+    Ok(())
+}
+
+fn synchronized(name: &std::ffi::OsStr, with_logs: bool) -> bool {
+    name == "meetings" || (name == "logs" && with_logs)
+}
+
+fn sync_tree(path: &Path, target: &Path) -> io::Result<()> {
+    if target.is_symlink() {
+        return Err(io::Error::other(format!("Refusing linked backup destination {}", target.display())));
+    }
+    rsync(path, target.as_os_str(), false)
+}
+
+/// A meeting being recorded during the copy leaves the copy behind; said, not fatal.
+fn compare_meetings(data: &Path, dest: &Path) -> io::Result<()> {
     if data.join("meetings").is_dir() {
         let source_bytes = total_bytes(&data.join("meetings"))?;
         let copied_bytes = total_bytes(&dest.join("meetings"))?;
@@ -95,10 +130,6 @@ pub fn snapshot(repo: &Path, data: &Path, config: &Path, opts: &Backup) -> io::R
             eprintln!("Meeting byte counts differ ({source_bytes} -> {copied_bytes}); retry after recording finishes");
         }
     }
-    if let Some(remote) = &opts.remote {
-        rsync(&dest, remote.as_ref(), true)?;
-    }
-    println!("Snapshot: {}", dest.display());
     Ok(())
 }
 

@@ -16,22 +16,47 @@ pub fn is_release(root: &Path) -> bool {
 fn copy_tree(source: &Path, dest: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(source)?;
     if meta.is_dir() {
-        fs::create_dir_all(dest)?;
-        for item in fs::read_dir(source)? {
-            let item = item?;
-            copy_tree(&item.path(), &dest.join(item.file_name()))?;
-        }
+        copy_dir(source, dest)
     } else if meta.is_file() {
-        let parent = dest.parent().ok_or_else(|| io::Error::other("No installation directory"))?;
-        fs::create_dir_all(parent)?;
-        let tmp = tempfile::NamedTempFile::new_in(parent)?;
-        fs::copy(source, tmp.path())?;
-        tmp.persist(dest)?;
+        copy_file(source, dest)
     } else {
-        return Err(io::Error::other(format!("Unexpected release entry: {}", source.display())));
+        Err(io::Error::other(format!("Unexpected release entry: {}", source.display())))
+    }
+}
+
+fn copy_dir(source: &Path, dest: &Path) -> io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for item in fs::read_dir(source)? {
+        let item = item?;
+        copy_tree(&item.path(), &dest.join(item.file_name()))?;
     }
     Ok(())
 }
+
+/// Through a temporary file beside the destination, so that a running program
+/// is replaced, never rewritten in place.
+fn copy_file(source: &Path, dest: &Path) -> io::Result<()> {
+    let parent = dest.parent().ok_or_else(|| io::Error::other("No installation directory"))?;
+    fs::create_dir_all(parent)?;
+    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+    fs::copy(source, tmp.path())?;
+    tmp.persist(dest)?;
+    Ok(())
+}
+
+/// The program resources of a release, relative to its root.
+const RESOURCES: [&str; 10] = [
+    "bin",
+    "crates/recog-web/static",
+    "crates/recog-ai/prompts",
+    "crates/speexdsp-aec/LICENSE",
+    "crates/recog-live/macos",
+    "crates/recog-zoom/macos",
+    ".claude",
+    "CHANGELOG.md",
+    "LICENSE",
+    ".env.example",
+];
 
 /// Only declared program resources are installed. Local settings and recordings
 /// belong to the user.
@@ -44,31 +69,15 @@ pub fn prepare(source: &Path, dest: &Path, extension: bool) -> io::Result<()> {
     lock.lock()?;
     #[cfg(target_os = "macos")]
     macos::install_apps(source, dest)?;
-    for path in [
-        "bin",
-        "crates/recog-web/static",
-        "crates/recog-ai/prompts",
-        "crates/speexdsp-aec/LICENSE",
-        "crates/recog-live/macos",
-        "crates/recog-zoom/macos",
-        ".claude",
-        "CHANGELOG.md",
-        "LICENSE",
-        ".env.example",
-    ] {
+    let platform = cfg!(target_os = "macos").then_some("sck_audio_capture");
+    let dist = extension.then_some("browser-extension/dist");
+    for path in RESOURCES.into_iter().chain(platform).chain(dist) {
         copy_tree(&source.join(path), &dest.join(path))?;
-    }
-    if cfg!(target_os = "macos") {
-        copy_tree(&source.join("sck_audio_capture"), &dest.join("sck_audio_capture"))?;
-    }
-    if extension {
-        copy_tree(&source.join("browser-extension/dist"), &dest.join("browser-extension/dist"))?;
     }
     for marker in ["recog-homebrew", PACKAGE_MARKER] {
         mirror(&source.join(marker), &dest.join(marker))?;
     }
-    copy_tree(&source.join("recog-release"), &dest.join("recog-release"))?;
-    Ok(())
+    copy_tree(&source.join("recog-release"), &dest.join("recog-release"))
 }
 
 /// A marker of how the release was installed follows the release installed
@@ -128,6 +137,40 @@ pub fn configure_extension(root: &Path, jitsi: &[String], matrix: &[String]) -> 
 #[cfg(test)]
 mod services_release_tests {
     use super::*;
+
+    #[test]
+    fn installation_hosts_when_the_extension_is_configured_then_its_manifest_matches_them() {
+        let root = tempfile::tempdir().unwrap();
+        let dist = root.path().join("browser-extension/dist");
+        fs::create_dir_all(&dist).unwrap();
+        let jitsi = ["https://meet.example.org".to_owned()];
+        let matrix = ["https://element.example.org".to_owned()];
+        configure_extension(root.path(), &jitsi, &matrix).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dist.join("manifest.json")).unwrap()).unwrap();
+        let has = |list: &serde_json::Value, value: &str| list.as_array().unwrap().iter().any(|v| v == value);
+        assert!(has(&manifest["host_permissions"], "https://meet.example.org/*"));
+        assert!(has(&manifest["host_permissions"], "https://element.example.org/widgets/element-call/*"));
+        assert!(has(&manifest["content_scripts"][0]["matches"], "https://meet.example.org/*"));
+        let element = manifest["content_scripts"].as_array().unwrap().last().unwrap();
+        assert_eq!(element["all_frames"], true);
+        assert!(has(&element["matches"], "https://element.example.org/widgets/element-call/*"));
+        assert!(has(&manifest["web_accessible_resources"][0]["matches"], "https://element.example.org/*"));
+    }
+
+    #[test]
+    fn no_installation_hosts_when_the_extension_is_configured_then_no_frame_script_is_added() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("browser-extension/dist")).unwrap();
+        configure_extension(root.path(), &[], &[]).unwrap();
+        let written: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.path().join("browser-extension/dist/manifest.json")).unwrap(),
+        )
+        .unwrap();
+        let shipped: serde_json::Value =
+            serde_json::from_str(include_str!("../../../browser-extension/manifest.json")).unwrap();
+        assert_eq!(written["content_scripts"], shipped["content_scripts"]);
+    }
 
     #[test]
     fn marker_when_the_installed_release_has_it_or_not_then_the_runtime_follows() {

@@ -16,45 +16,61 @@ pub fn migrate(repo: &Path, target: &Path, apply: bool) -> io::Result<Vec<(PathB
     if target.starts_with(&repo) || repo.starts_with(&target) {
         return Err(io::Error::other("Data directory must be outside and separate from the checkout"));
     }
+    let target_device = device_of(&target)?;
+    let moves = data_dir::data_entries(&repo)
+        .into_iter()
+        .map(|source| planned_move(source, &target, target_device))
+        .collect::<io::Result<Vec<_>>>()?;
+    if apply && !moves.is_empty() {
+        apply_moves(&target, &moves)?;
+    }
+    Ok(moves)
+}
+
+fn apply_moves(target: &Path, moves: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    paths::mkdir_parents(target, 0o700)?;
+    for (source, dest) in moves {
+        renameat_with(CWD, source, CWD, dest, RenameFlags::NOREPLACE)?;
+    }
+    Ok(())
+}
+
+/// The device of the target's nearest existing ancestor, which must be a directory.
+fn device_of(target: &Path) -> io::Result<u64> {
     let parent =
         target.ancestors().find(|p| p.exists()).ok_or_else(|| io::Error::other("No existing target ancestor"))?;
     let meta = fs::metadata(parent)?;
     if !meta.is_dir() {
         return Err(io::Error::other(format!("Not a directory: {}", parent.display())));
     }
-    let target_device = meta.dev();
-    let mut moves = Vec::new();
-    for source in data_dir::data_entries(&repo) {
-        let meta = fs::symlink_metadata(&source)?;
-        if meta.is_symlink() {
-            return Err(io::Error::other(format!(
-                "Resolve the legacy symlink manually before migration: {}",
-                source.display()
-            )));
-        }
-        let destination = target.join(source.file_name().expect("data entry within checkout"));
-        match fs::symlink_metadata(&destination) {
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("Destination already exists: {}", destination.display()),
-                ));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        if meta.dev() != target_device {
-            return Err(io::Error::other(format!("Migration requires the same filesystem: {}", source.display())));
-        }
-        moves.push((source, destination));
+    Ok(meta.dev())
+}
+
+/// Where one legacy entry goes, refused before anything moves when it is a
+/// symlink, its destination exists, or the rename would cross file systems.
+fn planned_move(source: PathBuf, target: &Path, target_device: u64) -> io::Result<(PathBuf, PathBuf)> {
+    let meta = fs::symlink_metadata(&source)?;
+    if meta.is_symlink() {
+        return Err(io::Error::other(format!(
+            "Resolve the legacy symlink manually before migration: {}",
+            source.display()
+        )));
     }
-    if apply && !moves.is_empty() {
-        paths::mkdir_parents(&target, 0o700)?;
-        for (source, dest) in &moves {
-            renameat_with(CWD, source, CWD, dest, RenameFlags::NOREPLACE)?;
+    let destination = target.join(source.file_name().expect("data entry within checkout"));
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("Destination already exists: {}", destination.display()),
+            ));
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    Ok(moves)
+    if meta.dev() != target_device {
+        return Err(io::Error::other(format!("Migration requires the same filesystem: {}", source.display())));
+    }
+    Ok((source, destination))
 }
 
 #[cfg(test)]

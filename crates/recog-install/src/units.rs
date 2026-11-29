@@ -90,19 +90,21 @@ impl Backend {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("--conferences-only"),
             Err(e) => return Err(e),
         };
-        for flag in ["--ktalk-only", "--conferences-only", "--ktalk"] {
-            let found = match self {
-                Self::Launchd => unit.contains(&format!("<string>{flag}</string>")),
-                Self::Systemd => unit
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("ExecStart="))
-                    .any(|args| args.split_whitespace().any(|arg| arg == flag)),
-            };
-            if found {
-                return Ok(flag);
-            }
+        Ok(["--ktalk-only", "--conferences-only", "--ktalk"]
+            .into_iter()
+            .find(|flag| self.passes(&unit, flag))
+            .unwrap_or("--conferences-only"))
+    }
+
+    /// Whether the installed live unit runs its program with `flag`.
+    fn passes(self, unit: &str, flag: &str) -> bool {
+        match self {
+            Self::Launchd => unit.contains(&format!("<string>{flag}</string>")),
+            Self::Systemd => unit
+                .lines()
+                .filter_map(|line| line.strip_prefix("ExecStart="))
+                .any(|args| args.split_whitespace().any(|arg| arg == flag)),
         }
-        Ok("--conferences-only")
     }
 
     fn escape(self, value: &str) -> String {
@@ -140,46 +142,55 @@ impl Backend {
     /// Writes each complete unit atomically; never contacts the service manager.
     pub fn render(self, layout: &Layout<'_>, dest: &Path) -> io::Result<Vec<PathBuf>> {
         let recording_flag = self.recording_flag(layout.unit_dir)?;
-        let node = locate("node", layout.search_path).unwrap_or_else(|| "/usr/bin".into());
-        let prefix: String = ["claude", "tmux"]
-            .iter()
-            .filter_map(|n| locate(n, layout.search_path))
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| format!("{}:", dir.display()))
-            .collect();
         let root = layout.root.to_string_lossy();
-        let values = [
-            ("@REPO_DIR@", root.to_string()),
-            ("@DATA_DIR@", layout.data.display().to_string()),
-            ("@LOG_DIR@", layout.logs.display().to_string()),
-            ("@HOME@", layout.home.display().to_string()),
-            ("@NODE_BIN@", node.display().to_string()),
-            ("@CLI_PATH_PREFIX@", prefix),
-            ("@EXTRA_PATH@", format!("/opt/homebrew/bin:{}/.local/bin", layout.home.display())),
-        ];
+        let values = values(layout, &root);
         fs::create_dir_all(dest)?;
         UNITS
             .iter()
             .map(|unit| {
-                let (name, template) = match self {
-                    Self::Launchd => (format!("com.recog.{}.plist", unit.name), unit.mac),
-                    Self::Systemd => (format!("recog-{}.service", unit.name), unit.linux),
-                };
                 let command = self.command(&arguments(unit.name, &root, recording_flag));
-                let result = substitute(template, |key| {
-                    if key == "@COMMAND@" {
-                        return Some(command.clone());
-                    }
-                    values.iter().find(|(name, _)| *name == key).map(|(_, value)| self.escape(value))
-                })?;
-                let path = dest.join(name);
-                let mut file = tempfile::NamedTempFile::new_in(dest)?;
-                file.write_all(result.as_bytes())?;
-                file.persist(&path)?;
-                Ok(path)
+                self.write(unit, &command, &values, dest)
             })
             .collect()
     }
+
+    fn write(self, unit: &Unit, command: &str, values: &[(&str, String)], dest: &Path) -> io::Result<PathBuf> {
+        let (name, template) = match self {
+            Self::Launchd => (format!("com.recog.{}.plist", unit.name), unit.mac),
+            Self::Systemd => (format!("recog-{}.service", unit.name), unit.linux),
+        };
+        let result = substitute(template, |key| {
+            if key == "@COMMAND@" {
+                return Some(command.to_owned());
+            }
+            values.iter().find(|(name, _)| *name == key).map(|(_, value)| self.escape(value))
+        })?;
+        let path = dest.join(name);
+        let mut file = tempfile::NamedTempFile::new_in(dest)?;
+        file.write_all(result.as_bytes())?;
+        file.persist(&path)?;
+        Ok(path)
+    }
+}
+
+/// The placeholders of the templates other than `@COMMAND@`, unescaped.
+fn values(layout: &Layout<'_>, root: &str) -> [(&'static str, String); 7] {
+    let node = locate("node", layout.search_path).unwrap_or_else(|| "/usr/bin".into());
+    let prefix: String = ["claude", "tmux"]
+        .iter()
+        .filter_map(|n| locate(n, layout.search_path))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| format!("{}:", dir.display()))
+        .collect();
+    [
+        ("@REPO_DIR@", root.to_string()),
+        ("@DATA_DIR@", layout.data.display().to_string()),
+        ("@LOG_DIR@", layout.logs.display().to_string()),
+        ("@HOME@", layout.home.display().to_string()),
+        ("@NODE_BIN@", node.display().to_string()),
+        ("@CLI_PATH_PREFIX@", prefix),
+        ("@EXTRA_PATH@", format!("/opt/homebrew/bin:{}/.local/bin", layout.home.display())),
+    ]
 }
 
 /// Substitute tokens in the template only. A directory name may itself contain a token.
