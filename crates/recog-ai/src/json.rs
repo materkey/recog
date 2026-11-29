@@ -12,7 +12,7 @@ use std::fmt;
 use indexmap::IndexMap;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::pytext;
+use recog_core::{py, pyjson};
 
 /// A JSON object in insertion order.
 pub type Map = IndexMap<String, Json>;
@@ -118,17 +118,15 @@ impl Json {
             Json::Bool(true) => "True".to_owned(),
             Json::Bool(false) => "False".to_owned(),
             Json::Int(value) => value.to_string(),
-            Json::Float(value) => py_float_repr(*value),
-            Json::Str(text) => pytext::py_repr_str(text),
+            Json::Float(value) => py::float_repr(*value),
+            Json::Str(text) => py::repr(text),
             Json::Array(items) => {
                 let parts: Vec<String> = items.iter().map(Json::py_repr).collect();
                 format!("[{}]", parts.join(", "))
             }
             Json::Object(map) => {
-                let parts: Vec<String> = map
-                    .iter()
-                    .map(|(key, value)| format!("{}: {}", pytext::py_repr_str(key), value.py_repr()))
-                    .collect();
+                let parts: Vec<String> =
+                    map.iter().map(|(key, value)| format!("{}: {}", py::repr(key), value.py_repr())).collect();
                 format!("{{{}}}", parts.join(", "))
             }
         }
@@ -147,8 +145,8 @@ impl Json {
             Json::Bool(true) => out.push_str("true"),
             Json::Bool(false) => out.push_str("false"),
             Json::Int(value) => out.push_str(&value.to_string()),
-            Json::Float(value) => out.push_str(&py_float_repr(*value)),
-            Json::Str(text) => write_string(out, text),
+            Json::Float(value) => out.push_str(&pyjson::float_text(*value)),
+            Json::Str(text) => pyjson::write_string(out, text, false),
             Json::Array(items) => write_array(out, items, indent, level),
             Json::Object(map) => write_object(out, map, indent, level),
         }
@@ -177,7 +175,7 @@ fn write_object(out: &mut String, map: &Map, indent: Option<usize>, level: usize
     out.push('{');
     for (index, (key, value)) in map.iter().enumerate() {
         separate(out, indent, level + 1, index == 0);
-        write_string(out, key);
+        pyjson::write_string(out, key, false);
         out.push_str(": ");
         value.write(out, indent, level + 1);
     }
@@ -207,89 +205,6 @@ fn close(out: &mut String, indent: Option<usize>, level: usize) {
     if let Some(width) = indent {
         out.push('\n');
         out.push_str(&" ".repeat(width * level));
-    }
-}
-
-/// `json.encoder.py_encode_basestring`: only `"`, `\` and control characters escaped.
-fn write_string(out: &mut String, text: &str) {
-    out.push('"');
-    for ch in text.chars() {
-        match short_escape(ch) {
-            Some(escape) => out.push_str(escape),
-            None if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
-            None => out.push(ch),
-        }
-    }
-    out.push('"');
-}
-
-/// The two-character escapes of `py_encode_basestring`.
-fn short_escape(ch: char) -> Option<&'static str> {
-    match ch {
-        '"' => Some("\\\""),
-        '\\' => Some("\\\\"),
-        '\n' => Some("\\n"),
-        '\r' => Some("\\r"),
-        '\t' => Some("\\t"),
-        '\u{8}' => Some("\\b"),
-        '\u{c}' => Some("\\f"),
-        _ => None,
-    }
-}
-
-/// `float.__repr__`: the shortest digits that round-trip, in exponent notation when the
-/// decimal exponent is below -4 or at least 16.
-pub fn py_float_repr(value: f64) -> String {
-    if let Some(text) = non_finite_repr(value) {
-        return text;
-    }
-    // `{:e}` prints the shortest round-trip digits: "1.5e16", "-5e-1", "0e0".
-    let formatted = format!("{value:e}");
-    let (mantissa, exponent) = formatted.split_once('e').unwrap_or((&formatted, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let (sign, mantissa) = match mantissa.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", mantissa),
-    };
-    let digits: String = mantissa.chars().filter(|ch| *ch != '.').collect();
-    if !(-4..16).contains(&exponent) {
-        return exponent_repr(sign, &digits, exponent);
-    }
-    positional_repr(sign, &digits, exponent)
-}
-
-/// What `json.dumps` writes for a NaN or an infinity; `None` for a finite value.
-fn non_finite_repr(value: f64) -> Option<String> {
-    if value.is_nan() {
-        return Some("NaN".to_owned());
-    }
-    if value.is_infinite() {
-        return Some(if value > 0.0 { "Infinity".to_owned() } else { "-Infinity".to_owned() });
-    }
-    None
-}
-
-/// `1.5e+16`, `1e-05`: the digits with one before the point and a two-digit exponent.
-fn exponent_repr(sign: &str, digits: &str, exponent: i32) -> String {
-    let (head, tail) = digits.split_at(1);
-    let fraction = if tail.is_empty() { String::new() } else { format!(".{tail}") };
-    let exponent_sign = if exponent < 0 { '-' } else { '+' };
-    format!("{sign}{head}{fraction}e{exponent_sign}{:02}", exponent.abs())
-}
-
-/// `0.0001`, `5.0`, `1234.5`: the digits placed by a decimal exponent in `-4..16`.
-fn positional_repr(sign: &str, digits: &str, exponent: i32) -> String {
-    if exponent < 0 {
-        let zeros = "0".repeat((-exponent - 1) as usize);
-        return format!("{sign}0.{zeros}{digits}");
-    }
-    let point = exponent as usize + 1;
-    if digits.len() <= point {
-        let zeros = "0".repeat(point - digits.len());
-        format!("{sign}{digits}{zeros}.0")
-    } else {
-        let (whole, fraction) = digits.split_at(point);
-        format!("{sign}{whole}.{fraction}")
     }
 }
 
@@ -458,7 +373,7 @@ mod tests {
             (9999999999999998.0, "9999999999999998.0"),
         ];
         for (value, text) in cases {
-            assert_eq!(py_float_repr(value), text, "{value}");
+            assert_eq!(Json::Float(value).dumps(None), text, "{value}");
         }
     }
 
@@ -521,7 +436,7 @@ mod tests {
             (0.00012, "0.00012"),
         ];
         for (value, text) in cases {
-            assert_eq!(py_float_repr(value), text, "{value}");
+            assert_eq!(Json::Float(value).dumps(None), text, "{value}");
         }
     }
 

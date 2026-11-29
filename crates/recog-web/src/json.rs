@@ -11,10 +11,8 @@
 //! `recog-core` and `recog-ai` each keep their own ordered JSON value; values cross
 //! between them through their Python-compatible text form ([`to_core`], [`to_ai`]).
 
-use std::fmt::Write as _;
-
 use recog_ai::json::Json;
-use recog_core::pyjson::{self, Map, Value};
+use recog_core::pyjson::{self, Map, Style, Value};
 
 /// `json.dumps(value, ensure_ascii=False)`.
 #[must_use]
@@ -25,93 +23,14 @@ pub fn unicode(value: &Value) -> String {
 /// `json.dumps(value)`: non-ASCII as `\uXXXX`, default separators.
 #[must_use]
 pub fn ascii(value: &Value) -> String {
-    let mut out = String::new();
-    write_value(&mut out, value, true, (", ", ": "));
-    out
+    pyjson::dumps_with(value, &Style::ASCII)
 }
 
 /// The body Starlette's `JSONResponse` sends, or `None` when Python's `json.dumps`
 /// would refuse it (`allow_nan=False` and a NaN or infinite float).
 #[must_use]
 pub fn response(value: &Value) -> Option<String> {
-    if has_non_finite(value) {
-        return None;
-    }
-    let mut out = String::new();
-    write_value(&mut out, value, false, (",", ":"));
-    Some(out)
-}
-
-fn has_non_finite(value: &Value) -> bool {
-    match value {
-        Value::Float(x) => !x.is_finite(),
-        Value::Array(items) => items.iter().any(has_non_finite),
-        Value::Object(map) => map.values().any(has_non_finite),
-        _ => false,
-    }
-}
-
-fn write_string(out: &mut String, s: &str, ensure_ascii: bool) {
-    out.push('"');
-    for c in s.chars() {
-        if let Some(escape) = named_escape(c) {
-            out.push_str(escape);
-        } else if u32::from(c) < 0x20 {
-            let _ = write!(out, "\\u{:04x}", u32::from(c));
-        } else if ensure_ascii && u32::from(c) > 0x7e {
-            // ESCAPE_ASCII is `[^\ -~]`: DEL and everything above ASCII.
-            let mut units = [0u16; 2];
-            for unit in c.encode_utf16(&mut units) {
-                let _ = write!(out, "\\u{unit:04x}");
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out.push('"');
-}
-
-/// The two-character escape of a character that has one.
-fn named_escape(c: char) -> Option<&'static str> {
-    match c {
-        '"' => Some("\\\""),
-        '\\' => Some("\\\\"),
-        '\n' => Some("\\n"),
-        '\r' => Some("\\r"),
-        '\t' => Some("\\t"),
-        '\u{8}' => Some("\\b"),
-        '\u{c}' => Some("\\f"),
-        _ => None,
-    }
-}
-
-fn write_value(out: &mut String, value: &Value, ensure_ascii: bool, separators: (&str, &str)) {
-    match value {
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(separators.0);
-                }
-                write_value(out, item, ensure_ascii, separators);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            out.push('{');
-            for (i, (k, v)) in map.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(separators.0);
-                }
-                write_string(out, k, ensure_ascii);
-                out.push_str(separators.1);
-                write_value(out, v, ensure_ascii, separators);
-            }
-            out.push('}');
-        }
-        Value::Str(s) => write_string(out, s, ensure_ascii),
-        scalar => out.push_str(&pyjson::dumps(scalar, None)),
-    }
+    pyjson::response(value)
 }
 
 /// A `recog-ai` value as a `recog-core` one.

@@ -8,9 +8,7 @@
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use recog_core::pyjson::{Map, Value};
-
-use crate::json;
+use recog_core::pyjson::{self, Map, Value};
 
 /// A status code as Starlette sends it; one hyper cannot carry becomes a 500.
 fn status(code: u16) -> StatusCode {
@@ -54,7 +52,7 @@ pub fn internal_error() -> Response {
 /// `JSONResponse(value)`; a NaN or infinity in it is the 500 of `allow_nan=False`.
 #[must_use]
 pub fn json(code: u16, value: &Value) -> Response {
-    match json::render(value) {
+    match pyjson::response(value) {
         Some(body) => response(code, body.into_bytes(), Some("application/json")),
         None => internal_error(),
     }

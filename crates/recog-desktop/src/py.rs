@@ -10,7 +10,7 @@ use std::path::Path;
 
 use nix::errno::Errno;
 use recog_core::py;
-use recog_core::pyjson::{self, Map, Value};
+use recog_core::pyjson::{self, Map, Style, Value};
 
 /// A Python exception: its class name and `str(exc)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -287,25 +287,10 @@ pub fn dumps(value: &Value) -> String {
     pyjson::dumps(value, None)
 }
 
-/// `json.dumps(value)`: everything outside printable ASCII as `\uXXXX`. Outside
-/// strings the text is ASCII already, so escaping the whole text is escaping the
-/// strings.
+/// `json.dumps(value)`: everything outside printable ASCII as `\uXXXX`.
 #[must_use]
 pub fn dumps_ascii(value: &Value) -> String {
-    use std::fmt::Write as _;
-    let text = pyjson::dumps(value, None);
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if u32::from(c) > 0x7e {
-            let mut units = [0u16; 2];
-            for unit in c.encode_utf16(&mut units) {
-                let _ = write!(out, "\\u{unit:04x}");
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+    pyjson::dumps_with(value, &Style::ASCII)
 }
 
 /// `json.loads(path.read_text())`: the text decoded as UTF-8 with universal newlines.

@@ -6,8 +6,10 @@
 //! used Rust's own notions would spawn under another meeting id, classify another set
 //! of lines or send other bytes; the differential test compares these against Python.
 
+use recog_core::py::{float_repr, repr as str_repr};
+pub use recog_core::py::{rstrip, splitlines, strip};
+use recog_core::pyjson;
 use serde_json::Value;
-use unicode_general_category::{GeneralCategory, get_general_category};
 
 /// `bool(value)` of a JSON value as Python's `json.loads` would build it.
 pub fn truthy(value: &Value) -> bool {
@@ -63,158 +65,6 @@ pub fn repr_opt(text: Option<&str>) -> String {
     text.map_or_else(|| "None".to_owned(), str_repr)
 }
 
-/// `float.__repr__`: the shortest round-trip digits, fixed notation for decimal
-/// exponents from -4 to 15 and `1e+16` style otherwise.
-pub fn float_repr(f: f64) -> String {
-    if f.is_nan() {
-        return "nan".to_owned();
-    }
-    if f.is_infinite() {
-        return if f > 0.0 { "inf" } else { "-inf" }.to_owned();
-    }
-    let sign = if f.is_sign_negative() { "-" } else { "" };
-    let sci = format!("{:e}", f.abs());
-    let (mantissa, exponent) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    let body = if (-4..16).contains(&exponent) {
-        fixed_notation(&digits, exponent)
-    } else {
-        exponent_notation(&digits, exponent)
-    };
-    format!("{sign}{body}")
-}
-
-/// The shortest round-trip `digits` of a float with decimal exponent `exponent`,
-/// written without an exponent.
-fn fixed_notation(digits: &str, exponent: i32) -> String {
-    let n = digits.len() as i32;
-    let decpt = exponent + 1;
-    if decpt <= 0 {
-        format!("0.{}{}", "0".repeat((-decpt) as usize), digits)
-    } else if decpt >= n {
-        format!("{}{}.0", digits, "0".repeat((decpt - n) as usize))
-    } else {
-        format!("{}.{}", &digits[..decpt as usize], &digits[decpt as usize..])
-    }
-}
-
-/// The same digits as `d.ddde+XX`, the exponent signed and at least two digits.
-fn exponent_notation(digits: &str, exponent: i32) -> String {
-    let rest = if digits.len() > 1 { format!(".{}", &digits[1..]) } else { String::new() };
-    let exp_sign = if exponent < 0 { '-' } else { '+' };
-    format!("{}{}e{}{:02}", &digits[..1], rest, exp_sign, exponent.abs())
-}
-
-/// `repr(text)` of a `str`.
-pub fn str_repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') { '"' } else { '\'' };
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push(quote);
-    for c in text.chars() {
-        push_repr_char(&mut out, c, quote);
-    }
-    out.push(quote);
-    out
-}
-
-/// One character of a `str` repr quoted with `quote`.
-fn push_repr_char(out: &mut String, c: char, quote: char) {
-    match c {
-        '\\' => out.push_str("\\\\"),
-        '\t' => out.push_str("\\t"),
-        '\n' => out.push_str("\\n"),
-        '\r' => out.push_str("\\r"),
-        c if c == quote => {
-            out.push('\\');
-            out.push(c);
-        }
-        c if is_printable(c) => out.push(c),
-        c => out.push_str(&hex_escape(c)),
-    }
-}
-
-/// `\xhh`, `\uhhhh` or `\Uhhhhhhhh`: the shortest escape `repr` has for `c`.
-fn hex_escape(c: char) -> String {
-    match c as u32 {
-        code if code < 0x100 => format!("\\x{code:02x}"),
-        code if code < 0x10000 => format!("\\u{code:04x}"),
-        code => format!("\\U{code:08x}"),
-    }
-}
-
-/// `str.isprintable()` of one character.
-pub fn is_printable(c: char) -> bool {
-    c == ' ' || is_printable_but_space(c)
-}
-
-fn is_printable_but_space(c: char) -> bool {
-    !(is_other_category(c)
-        || matches!(
-            get_general_category(c),
-            GeneralCategory::LineSeparator | GeneralCategory::ParagraphSeparator | GeneralCategory::SpaceSeparator
-        ))
-}
-
-/// `unicodedata.category(c).startswith("C")`: control, format, surrogate, private use
-/// or unassigned.
-pub fn is_other_category(c: char) -> bool {
-    matches!(
-        get_general_category(c),
-        GeneralCategory::Control
-            | GeneralCategory::Format
-            | GeneralCategory::Surrogate
-            | GeneralCategory::PrivateUse
-            | GeneralCategory::Unassigned
-    )
-}
-
-/// `str.isspace()` of one character: Rust's White_Space plus the information
-/// separators U+001C..U+001F, which Python counts as whitespace too.
-pub fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// `text.strip()`.
-pub fn strip(text: &str) -> &str {
-    text.trim_matches(is_space)
-}
-
-/// `text.rstrip()`.
-pub fn rstrip(text: &str) -> &str {
-    text.trim_end_matches(is_space)
-}
-
-/// `text.splitlines()`: Python also breaks lines at `\r`, `\v`, `\f`, the information
-/// separators, NEL and the Unicode line and paragraph separators.
-pub fn splitlines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        let breaks = matches!(
-            c,
-            '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-        );
-        if !breaks {
-            continue;
-        }
-        lines.push(&text[start..i]);
-        let mut end = i + c.len_utf8();
-        if c == '\r'
-            && let Some(&(j, '\n')) = chars.peek()
-        {
-            chars.next();
-            end = j + 1;
-        }
-        start = end;
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
-}
-
 /// `shlex.quote(arg)`.
 pub fn shlex_quote(arg: &str) -> String {
     if arg.is_empty() {
@@ -242,7 +92,7 @@ fn write_json(value: &Value, out: &mut String) {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Number(n) => out.push_str(&number_text(n)),
-        Value::String(s) => write_json_string(s, out),
+        Value::String(s) => pyjson::write_string(out, s, true),
         Value::Array(items) => write_json_array(items, out),
         Value::Object(map) => write_json_object(map, out),
     }
@@ -265,69 +115,17 @@ fn write_json_object(map: &serde_json::Map<String, Value>, out: &mut String) {
         if i > 0 {
             out.push_str(", ");
         }
-        write_json_string(key, out);
+        pyjson::write_string(out, key, true);
         out.push_str(": ");
         write_json(item, out);
     }
     out.push('}');
 }
 
-fn write_json_string(text: &str, out: &mut String) {
-    out.push('"');
-    for c in text.chars() {
-        match json_short_escape(c) {
-            Some(escape) => out.push_str(escape),
-            None if (' '..='~').contains(&c) => out.push(c),
-            None => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("\\u{unit:04x}"));
-                }
-            }
-        }
-    }
-    out.push('"');
-}
-
-/// The two-character escape JSON has for `c`, if any: the quote, the backslash and
-/// the five named controls.
-pub(crate) fn json_short_escape(c: char) -> Option<&'static str> {
-    match c {
-        '"' => Some("\\\""),
-        '\\' => Some("\\\\"),
-        '\n' => Some("\\n"),
-        '\r' => Some("\\r"),
-        '\t' => Some("\\t"),
-        '\u{08}' => Some("\\b"),
-        '\u{0c}' => Some("\\f"),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn floats_print_like_python_repr() {
-        // given / when / then
-        assert_eq!(float_repr(1.0), "1.0");
-        assert_eq!(float_repr(0.0001), "0.0001");
-        assert_eq!(float_repr(1e-5), "1e-05");
-        assert_eq!(float_repr(1.5e16), "1.5e+16");
-        assert_eq!(float_repr(1e15), "1000000000000000.0");
-        assert_eq!(float_repr(-2.5), "-2.5");
-        assert_eq!(float_repr(123.456), "123.456");
-    }
-
-    #[test]
-    fn splitlines_breaks_at_every_python_boundary_and_drops_the_last_empty_line() {
-        // given / when / then
-        assert_eq!(splitlines("a\r\nb\rc\u{2028}d\n"), vec!["a", "b", "c", "d"]);
-        assert_eq!(splitlines(""), Vec::<&str>::new());
-        assert_eq!(splitlines("\n\n"), vec!["", ""]);
-    }
 
     #[test]
     fn json_dumps_uses_python_separators_and_ascii_escapes() {
@@ -416,17 +214,6 @@ mod tests {
             assert_eq!(repr(&value), shown, "repr({value})");
             assert_eq!(json_dumps(&value), dumped, "json.dumps({value})");
         }
-    }
-
-    #[test]
-    fn non_finite_and_tiny_floats_when_shown_then_python_repr() {
-        // given / when / then
-        assert_eq!(float_repr(f64::NAN), "nan");
-        assert_eq!(float_repr(f64::INFINITY), "inf");
-        assert_eq!(float_repr(f64::NEG_INFINITY), "-inf");
-        assert_eq!(float_repr(5e-324), "5e-324");
-        assert_eq!(float_repr(-1e-300), "-1e-300");
-        assert_eq!(float_repr(0.5), "0.5");
     }
 
     #[test]

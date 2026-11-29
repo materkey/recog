@@ -392,9 +392,9 @@ impl<C: CommandRunner> TmuxRunner<C> {
     async fn reap_sibling(&self, name: &str) -> Result<(), Error> {
         let sibling = self.sibling_of(name);
         if self.alive(Some(&sibling)).await? {
-            self.kill(Some(&sibling))
-                .await
-                .map_err(|_| Error(format!("stale sibling session {} could not be killed", py::str_repr(&sibling))))?;
+            self.kill(Some(&sibling)).await.map_err(|_| {
+                Error(format!("stale sibling session {} could not be killed", recog_core::py::repr(&sibling)))
+            })?;
         }
         Ok(())
     }

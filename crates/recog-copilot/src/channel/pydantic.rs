@@ -12,30 +12,15 @@
 use std::fmt::Write as _;
 
 use recog_core::py;
-use recog_core::pyjson::{self, Map, Value};
+use recog_core::pyjson::{self, Map, Style, Value};
 
 /// The pydantic release whose error links the messages carry.
 pub const PYDANTIC_ERRORS_VERSION: &str = "2.13";
 
-/// `pydantic_core.to_json(value, indent=2).decode()`.
+/// `pydantic_core.to_json(value, indent=2).decode()`: the layout of `json.dumps` with
+/// that indent, and pydantic's own text of a float.
 pub fn to_json(value: &Value) -> String {
-    let mut out = String::new();
-    write_value(&mut out, value, 0);
-    out
-}
-
-fn write_string(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match crate::py::json_short_escape(c) {
-            Some(escape) => out.push_str(escape),
-            None if u32::from(c) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            None => out.push(c),
-        }
-    }
-    out.push('"');
+    pyjson::dumps_with(value, &Style { float: float_text, ..Style::indented(2) })
 }
 
 /// A float as pydantic writes it: Python's `repr`, with the exponent unpadded
@@ -55,61 +40,6 @@ pub fn float_text(x: f64) -> String {
         }
         None => repr,
     }
-}
-
-fn newline(out: &mut String, level: usize) {
-    out.push('\n');
-    out.push_str(&"  ".repeat(level));
-}
-
-fn write_value(out: &mut String, value: &Value, level: usize) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Int(n) => {
-            let _ = write!(out, "{n}");
-        }
-        Value::Float(x) => out.push_str(&float_text(*x)),
-        Value::Str(s) => write_string(out, s),
-        Value::Array(items) => write_array(out, items, level),
-        Value::Object(map) => write_object(out, map, level),
-    }
-}
-
-fn write_array(out: &mut String, items: &[Value], level: usize) {
-    if items.is_empty() {
-        out.push_str("[]");
-        return;
-    }
-    out.push('[');
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        newline(out, level + 1);
-        write_value(out, item, level + 1);
-    }
-    newline(out, level);
-    out.push(']');
-}
-
-fn write_object(out: &mut String, map: &Map, level: usize) {
-    if map.is_empty() {
-        out.push_str("{}");
-        return;
-    }
-    out.push('{');
-    for (i, (key, item)) in map.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        newline(out, level + 1);
-        write_string(out, key);
-        out.push_str(": ");
-        write_value(out, item, level + 1);
-    }
-    newline(out, level);
-    out.push('}');
 }
 
 /// The type a tool parameter declares.

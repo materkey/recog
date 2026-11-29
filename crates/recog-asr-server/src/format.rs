@@ -7,7 +7,7 @@
 //! prefix.
 
 use recog_core::py;
-use recog_core::pyjson::{Map, Value};
+use recog_core::pyjson::{self, Map, Value};
 
 use crate::engine::Span;
 use crate::http::object;
@@ -93,7 +93,7 @@ fn to_vtt(segments: &[Span]) -> Option<String> {
 }
 
 fn json(value: &Value) -> Option<Formatted> {
-    crate::json::render(value).map(|body| Formatted { media_type: "application/json", body })
+    pyjson::response(value).map(|body| Formatted { media_type: "application/json", body })
 }
 
 /// The text of all segments: `" ".join(seg.strip() for seg in segments)`.

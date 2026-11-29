@@ -1884,7 +1884,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
- "unicode-general-category",
  "uuid",
 ]
 

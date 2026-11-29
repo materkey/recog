@@ -597,21 +597,81 @@ impl Parser<'_> {
     }
 }
 
+/// What `json.dumps` is asked for besides the value.
+#[derive(Clone, Copy, Debug)]
+pub struct Style {
+    /// `ensure_ascii`: every character outside printable ASCII as `\uXXXX`.
+    pub ensure_ascii: bool,
+    /// `separators`: between two items, and between a key and its value.
+    pub separators: (&'static str, &'static str),
+    /// `indent`: every item on a line of its own, this many spaces a level.
+    pub indent: Option<usize>,
+    /// The text of a float: [`float_text`] is `json.dumps`'s own.
+    pub float: fn(f64) -> String,
+}
+
+impl Style {
+    /// `json.dumps(value, ensure_ascii=False)`.
+    pub const UNICODE: Self = Self { ensure_ascii: false, separators: (", ", ": "), indent: None, float: float_text };
+    /// `json.dumps(value)`.
+    pub const ASCII: Self = Self { ensure_ascii: true, ..Self::UNICODE };
+    /// `json.dumps(value, ensure_ascii=False, separators=(",", ":"))`.
+    pub const COMPACT: Self = Self { separators: (",", ":"), ..Self::UNICODE };
+
+    /// `json.dumps(value, ensure_ascii=False, indent=n)`.
+    #[must_use]
+    pub const fn indented(n: usize) -> Self {
+        Self { separators: (",", ": "), indent: Some(n), ..Self::UNICODE }
+    }
+}
+
 /// `json.dumps(value, ensure_ascii=False)`, or with `indent` as `indent=n`.
 #[must_use]
 pub fn dumps(value: &Value, indent: Option<usize>) -> String {
+    dumps_with(value, &indent.map_or(Style::UNICODE, Style::indented))
+}
+
+/// `json.dumps(value, ...)` as `style` asks. A NaN or an infinity is written as
+/// `allow_nan=True` writes it: [`has_non_finite`] tells what `allow_nan=False` refuses.
+#[must_use]
+pub fn dumps_with(value: &Value, style: &Style) -> String {
     let mut out = String::new();
-    write_value(&mut out, value, indent, 0);
+    write_value(&mut out, value, style, 0);
     out
 }
 
-fn write_string(out: &mut String, s: &str) {
+/// The body Starlette's `JSONResponse` sends: `json.dumps(value, ensure_ascii=False,
+/// allow_nan=False, separators=(",", ":"))`, or `None` where `allow_nan=False` makes
+/// Python raise (a NaN or an infinite float).
+#[must_use]
+pub fn response(value: &Value) -> Option<String> {
+    (!has_non_finite(value)).then(|| dumps_with(value, &Style::COMPACT))
+}
+
+/// Whether the value holds a NaN or an infinity, at any depth.
+#[must_use]
+pub fn has_non_finite(value: &Value) -> bool {
+    match value {
+        Value::Float(x) => !x.is_finite(),
+        Value::Array(items) => items.iter().any(has_non_finite),
+        Value::Object(map) => map.values().any(has_non_finite),
+        _ => false,
+    }
+}
+
+/// A string as `json.dumps` writes it, quotes included: the quote, the backslash and
+/// the control characters escaped, and with `ensure_ascii` everything outside
+/// printable ASCII too (`[^\ -~]`, so DEL as well), beyond the BMP as a surrogate pair.
+pub fn write_string(out: &mut String, s: &str, ensure_ascii: bool) {
     out.push('"');
     for c in s.chars() {
         if let Some(escaped) = short_escape(c) {
             out.push_str(escaped);
-        } else if u32::from(c) < 0x20 {
-            let _ = write!(out, "\\u{:04x}", u32::from(c));
+        } else if u32::from(c) < 0x20 || ensure_ascii && u32::from(c) > 0x7e {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
         } else {
             out.push(c);
         }
@@ -627,13 +687,15 @@ fn short_escape(c: char) -> Option<&'static str> {
         .map(|(_, escaped)| escaped)
 }
 
-fn write_float(out: &mut String, x: f64) {
+/// A float as `json.dumps` writes it: `repr`, and `NaN`, `Infinity` or `-Infinity`.
+#[must_use]
+pub fn float_text(x: f64) -> String {
     if x.is_nan() {
-        out.push_str("NaN");
+        "NaN".into()
     } else if x.is_infinite() {
-        out.push_str(if x > 0.0 { "Infinity" } else { "-Infinity" });
+        if x > 0.0 { "Infinity".into() } else { "-Infinity".into() }
     } else {
-        out.push_str(&py::float_repr(x));
+        py::float_repr(x)
     }
 }
 
@@ -642,61 +704,61 @@ fn newline(out: &mut String, indent: usize, level: usize) {
     out.push_str(&" ".repeat(indent * level));
 }
 
-fn write_value(out: &mut String, value: &Value, indent: Option<usize>, level: usize) {
+fn write_value(out: &mut String, value: &Value, style: &Style, level: usize) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Int(n) => {
             let _ = write!(out, "{n}");
         }
-        Value::Float(x) => write_float(out, *x),
-        Value::Str(s) => write_string(out, s),
-        Value::Array(items) => write_array(out, items, indent, level),
-        Value::Object(map) => write_object(out, map, indent, level),
+        Value::Float(x) => out.push_str(&(style.float)(*x)),
+        Value::Str(s) => write_string(out, s, style.ensure_ascii),
+        Value::Array(items) => write_array(out, items, style, level),
+        Value::Object(map) => write_object(out, map, style, level),
     }
 }
 
-fn write_array(out: &mut String, items: &[Value], indent: Option<usize>, level: usize) {
+fn write_array(out: &mut String, items: &[Value], style: &Style, level: usize) {
     if items.is_empty() {
         out.push_str("[]");
         return;
     }
     out.push('[');
     for (i, item) in items.iter().enumerate() {
-        write_separator(out, i, indent, level);
-        write_value(out, item, indent, level + 1);
+        write_separator(out, i, style, level);
+        write_value(out, item, style, level + 1);
     }
-    write_close(out, ']', indent, level);
+    write_close(out, ']', style, level);
 }
 
-fn write_object(out: &mut String, map: &Map, indent: Option<usize>, level: usize) {
+fn write_object(out: &mut String, map: &Map, style: &Style, level: usize) {
     if map.is_empty() {
         out.push_str("{}");
         return;
     }
     out.push('{');
     for (i, (k, v)) in map.iter().enumerate() {
-        write_separator(out, i, indent, level);
-        write_string(out, k);
-        out.push_str(": ");
-        write_value(out, v, indent, level + 1);
+        write_separator(out, i, style, level);
+        write_string(out, k, style.ensure_ascii);
+        out.push_str(style.separators.1);
+        write_value(out, v, style, level + 1);
     }
-    write_close(out, '}', indent, level);
+    write_close(out, '}', style, level);
 }
 
-/// Before the `i`th item of a container: the comma after the one before, then the
+/// Before the `i`th item of a container: the separator after the one before, then the
 /// item's own line when indenting.
-fn write_separator(out: &mut String, i: usize, indent: Option<usize>, level: usize) {
+fn write_separator(out: &mut String, i: usize, style: &Style, level: usize) {
     if i > 0 {
-        out.push_str(if indent.is_some() { "," } else { ", " });
+        out.push_str(style.separators.0);
     }
-    if let Some(n) = indent {
+    if let Some(n) = style.indent {
         newline(out, n, level + 1);
     }
 }
 
-fn write_close(out: &mut String, bracket: char, indent: Option<usize>, level: usize) {
-    if let Some(n) = indent {
+fn write_close(out: &mut String, bracket: char, style: &Style, level: usize) {
+    if let Some(n) = style.indent {
         newline(out, n, level);
     }
     out.push(bracket);
@@ -744,6 +806,89 @@ mod tests {
         ] {
             assert_eq!(loads(text).unwrap_err().0, message, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_document_when_written_in_each_style_then_as_python_writes_it_so_asked() {
+        // given
+        let value = loads("{\"k\": [\"é\", \"😀\", \"\u{7f}\\u0001\", 1e-07, null], \"e\": [], \"o\": {}}").unwrap();
+        // when / then: json.dumps(value)
+        assert_eq!(
+            dumps_with(&value, &Style::ASCII),
+            r#"{"k": ["\u00e9", "\ud83d\ude00", "\u007f\u0001", 1e-07, null], "e": [], "o": {}}"#
+        );
+        // json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        assert_eq!(
+            dumps_with(&value, &Style::COMPACT),
+            "{\"k\":[\"é\",\"😀\",\"\u{7f}\\u0001\",1e-07,null],\"e\":[],\"o\":{}}"
+        );
+        // json.dumps(value, indent=2) with its escapes
+        assert_eq!(
+            dumps_with(
+                &loads(r#"{"k": ["é", 1], "e": [], "o": {}}"#).unwrap(),
+                &Style { ensure_ascii: true, ..Style::indented(2) }
+            ),
+            "{\n  \"k\": [\n    \"\\u00e9\",\n    1\n  ],\n  \"e\": [],\n  \"o\": {}\n}"
+        );
+        assert_eq!(dumps_with(&value, &Style::UNICODE), dumps(&value, None));
+        assert_eq!(dumps_with(&value, &Style::indented(4)), dumps(&value, Some(4)));
+    }
+
+    #[test]
+    fn floats_when_written_then_python_names_the_non_finite_and_a_style_may_write_its_own() {
+        // given
+        let value = Value::Array(vec![Value::Float(f64::NAN), Value::Float(f64::NEG_INFINITY), Value::Float(1.5e-7)]);
+        // when / then
+        assert_eq!(dumps_with(&value, &Style::UNICODE), "[NaN, -Infinity, 1.5e-07]");
+        assert_eq!(
+            dumps_with(&value, &Style { float: |x| format!("<{x}>"), ..Style::COMPACT }),
+            "[<NaN>,<-inf>,<0.00000015>]"
+        );
+        assert_eq!(float_text(f64::INFINITY), "Infinity");
+    }
+
+    #[test]
+    fn a_non_finite_float_when_looked_for_then_found_at_any_depth() {
+        // given
+        let nested = |x| Value::Object(Map::from_iter([("a".to_owned(), Value::Array(vec![Value::Float(x)]))]));
+        // when / then: what allow_nan=False refuses
+        assert!(has_non_finite(&nested(f64::NAN)));
+        assert!(has_non_finite(&Value::Float(f64::INFINITY)));
+        assert!(!has_non_finite(&nested(1.0)));
+        assert!(!has_non_finite(&Value::from("NaN")));
+    }
+
+    #[test]
+    fn a_document_when_sent_as_a_response_then_compact_with_python_floats_and_literals() {
+        // given
+        let value = loads(r#"{"a": [1, 2.0, 1e-05, "ё\n", true, false, -7, -0.0], "b": null, "c": []}"#).unwrap();
+        // when / then
+        assert_eq!(response(&value).unwrap(), r#"{"a":[1,2.0,1e-05,"ё\n",true,false,-7,-0.0],"b":null,"c":[]}"#);
+        let text = "\"\\\n\r\t\u{8}\u{c}\u{1}\u{1f}\u{7f} ё/";
+        assert_eq!(response(&Value::from(text)).unwrap(), "\"\\\"\\\\\\n\\r\\t\\b\\f\\u0001\\u001f\u{7f} ё/\"");
+    }
+
+    #[test]
+    fn a_non_finite_float_when_sent_as_a_response_then_refused() {
+        // given
+        let Value::Object(mut map) = loads(r#"{"a": {"b": [1, 2]}}"#).unwrap() else { panic!() };
+        // when / then
+        assert_eq!(response(&Value::Array(vec![Value::Float(f64::NAN)])), None);
+        map.insert("c", Value::Float(f64::NEG_INFINITY));
+        assert_eq!(response(&Value::Object(map)), None);
+    }
+
+    #[test]
+    fn a_string_when_written_alone_then_quoted_and_escaped_for_the_asked_charset() {
+        // given
+        let mut unicode = String::new();
+        let mut ascii = String::new();
+        // when
+        write_string(&mut unicode, "é\"\u{1f}~\u{7f}", false);
+        write_string(&mut ascii, "é\"\u{1f}~\u{7f}", true);
+        // then
+        assert_eq!(unicode, "\"é\\\"\\u001f~\u{7f}\"");
+        assert_eq!(ascii, "\"\\u00e9\\\"\\u001f~\\u007f\"");
     }
 
     #[test]

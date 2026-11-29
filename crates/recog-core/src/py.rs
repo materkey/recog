@@ -46,6 +46,18 @@ pub fn strip(s: &str) -> &str {
     s.trim_matches(is_space)
 }
 
+/// `str.lstrip()` without arguments.
+#[must_use]
+pub fn lstrip(s: &str) -> &str {
+    s.trim_start_matches(is_space)
+}
+
+/// `str.rstrip()` without arguments.
+#[must_use]
+pub fn rstrip(s: &str) -> &str {
+    s.trim_end_matches(is_space)
+}
+
 /// `str.split()` without arguments: runs of whitespace separate, none at the ends.
 pub fn split_whitespace(s: &str) -> impl Iterator<Item = &str> {
     s.split(is_space).filter(|part| !part.is_empty())
@@ -326,6 +338,10 @@ mod tests {
         assert!(is_space('\x1c') && is_space('\u{a0}') && is_space(' '));
         assert!(!is_space('\u{200b}'));
         assert_eq!(strip("\x1f a \u{3000}"), "a");
+        assert_eq!(strip("\u{200b}x"), "\u{200b}x");
+        assert_eq!(strip("\u{1c} a \u{1f}\u{85}"), "a");
+        assert_eq!(lstrip("\x1c a \u{a0}"), "a \u{a0}");
+        assert_eq!(rstrip("\x1c a \u{a0}"), "\x1c a");
     }
 
     #[test]
@@ -336,6 +352,10 @@ mod tests {
         assert_eq!(repr("a'b\"c"), "'a\\'b\"c'");
         assert_eq!(repr("tab\there\n\x01\u{7f}"), "'tab\\there\\n\\x01\\x7f'");
         assert_eq!(repr("é\u{200b}\u{e000}"), "'é\\u200b\\ue000'");
+        assert_eq!(repr("\u{7}\u{a0}é\u{2028}😀"), "'\\x07\\xa0é\\u2028😀'");
+        assert_eq!(repr("\u{85}\u{e000}\u{e0001}~"), "'\\x85\\ue000\\U000e0001~'");
+        assert_eq!(repr("\"'"), "'\"\\''");
+        assert_eq!(repr(""), "''");
     }
 
     #[test]
@@ -378,6 +398,13 @@ mod tests {
             (-0.0, "-0.0"),
             (1e300, "1e+300"),
             (-2.5e-7, "-2.5e-07"),
+            (1e15, "1000000000000000.0"),
+            (9_999_999_999_999_998.0, "9999999999999998.0"),
+            (123_456_789_012_345_678.0, "1.2345678901234568e+17"),
+            (123.456, "123.456"),
+            (0.000_12, "0.00012"),
+            (5e-324, "5e-324"),
+            (-1e-300, "-1e-300"),
             // A tie of two shortest strings: Python takes the even digit.
             (967_816_371_417_934.0 + 0.25, "967816371417934.2"),
             (1_762_000_000.750_976_6, "1762000000.7509766"),
@@ -417,5 +444,10 @@ mod tests {
         assert_eq!(splitlines("a\r\nb\rc\u{2028}d\n"), vec!["a", "b", "c", "d"]);
         assert_eq!(splitlines(""), Vec::<&str>::new());
         assert_eq!(splitlines("a\nb"), vec!["a", "b"]);
+        assert_eq!(
+            splitlines("a\x0bb\x0cc\x1cd\x1de\x1ef\u{85}g\u{2029}h"),
+            vec!["a", "b", "c", "d", "e", "f", "g", "h"]
+        );
+        assert_eq!(splitlines("\n\n"), vec!["", ""]);
     }
 }

@@ -19,7 +19,6 @@ pub mod form;
 pub mod format;
 pub mod gateway;
 pub mod http;
-pub mod json;
 pub mod log;
 pub mod request;
 pub mod wav;

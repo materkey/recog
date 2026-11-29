@@ -37,9 +37,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1.49", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tokio-tungstenite = "0.29"
 tokio-util = "0.7"
-# Unicode 15.0, the tables of Python 3.12's unicodedata: `repr()` of a string escapes the
-# characters `str.isprintable()` refuses, by general category.
-unicode-general-category = "0.6"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]

@@ -6,19 +6,9 @@
 //! keeps the Rust session's frames equal to the Python one's on any line the helper
 //! could write, which the differential test checks.
 
-use std::fmt::Write as _;
-
+pub use recog_core::py::strip;
+use recog_core::py::{float_repr, repr as str_repr};
 use serde_json::Value;
-
-/// `str.isspace()`: Unicode `White_Space` plus the separators U+001C to U+001F.
-pub fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// `str.strip()`.
-pub fn strip(text: &str) -> &str {
-    text.trim_matches(is_space)
-}
 
 /// Python truthiness of a JSON value: null, false, 0, "", [] and {} are false.
 pub fn truthy(value: &Value) -> bool {
@@ -126,66 +116,10 @@ pub fn text<'a>(value: &'a Value, method: &str) -> PyResult<&'a str> {
     }
 }
 
-/// `repr(float)`: the shortest round-trip digits, with an exponent outside 1e-4..1e16.
-pub fn float_repr(number: f64) -> String {
-    if number.is_nan() {
-        return "nan".into();
-    }
-    if number.is_infinite() {
-        return if number > 0.0 { "inf".into() } else { "-inf".into() };
-    }
-    let scientific = format!("{number:e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    if (-4..16).contains(&exponent) {
-        let plain = format!("{number}");
-        return if plain.contains('.') { plain } else { plain + ".0" };
-    }
-    let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.abs())
-}
-
 fn number_str(number: &serde_json::Number) -> String {
     match number.as_f64() {
         Some(float) if number.is_f64() => float_repr(float),
         _ => number.to_string(),
-    }
-}
-
-/// `repr(str)`, for strings inside a container; non-printable characters other than
-/// the ASCII controls are left as they are (an approximation of `str.isprintable`).
-fn str_repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') { '"' } else { '\'' };
-    let mut out = String::from(quote);
-    for c in text.chars() {
-        push_escaped(&mut out, c, quote);
-    }
-    out.push(quote);
-    out
-}
-
-/// One character of `repr(str)` quoted with `quote`.
-fn push_escaped(out: &mut String, c: char, quote: char) {
-    if let Some(escape) = named_escape(c) {
-        out.push_str(escape);
-    } else if c == quote {
-        out.push('\\');
-        out.push(c);
-    } else if (c as u32) < 0x20 || c as u32 == 0x7f {
-        let _ = write!(out, "\\x{:02x}", c as u32);
-    } else {
-        out.push(c);
-    }
-}
-
-/// The backslash escapes `repr(str)` writes by name.
-fn named_escape(c: char) -> Option<&'static str> {
-    match c {
-        '\\' => Some("\\\\"),
-        '\n' => Some("\\n"),
-        '\r' => Some("\\r"),
-        '\t' => Some("\\t"),
-        _ => None,
     }
 }
 
@@ -251,22 +185,6 @@ impl serde_json::ser::Formatter for PythonFormatter {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn given_separator_controls_when_stripped_then_removed_like_python() {
-        assert_eq!(strip("\u{1c} a \u{1f}\u{85}"), "a");
-        assert_eq!(strip("\u{200b}a"), "\u{200b}a");
-    }
-
-    #[test]
-    fn given_floats_when_formatted_then_python_repr() {
-        assert_eq!(float_repr(1.0), "1.0");
-        assert_eq!(float_repr(101.5), "101.5");
-        assert_eq!(float_repr(1e16), "1e+16");
-        assert_eq!(float_repr(1.5e-5), "1.5e-05");
-        assert_eq!(float_repr(0.0001), "0.0001");
-        assert_eq!(float_repr(-0.0), "-0.0");
-    }
 
     #[test]
     fn given_values_when_compared_then_python_equality() {

@@ -5,9 +5,7 @@
 //! the port keeps Python's values rather than a typed schema: a frame a typed parser
 //! would refuse is handled, or refused, at the same field as in Python.
 
-use std::fmt::Write as _;
-
-use recog_core::pyjson::{self, Map, Value};
+use recog_core::pyjson::{self, Map, Style, Value};
 
 /// Builds a `Value::Object` from `key => value` pairs, in order.
 #[macro_export]
@@ -26,27 +24,11 @@ pub fn dumps(value: &Value) -> String {
     pyjson::dumps(value, None)
 }
 
-/// `json.dumps(value)`: non-ASCII characters escaped as `\uXXXX` (UTF-16 surrogate
-/// pairs beyond the BMP). Outside strings the JSON text is ASCII, so escaping every
-/// non-ASCII character of the output is what Python does.
+/// `json.dumps(value)`: everything outside printable ASCII as `\uXXXX` (UTF-16
+/// surrogate pairs beyond the BMP).
 #[must_use]
 pub fn dumps_ascii(value: &Value) -> String {
-    let text = dumps(value);
-    if text.is_ascii() {
-        return text;
-    }
-    let mut out = String::with_capacity(text.len() + 16);
-    for c in text.chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            let mut units = [0u16; 2];
-            for unit in c.encode_utf16(&mut units) {
-                let _ = write!(out, "\\u{unit:04x}");
-            }
-        }
-    }
-    out
+    pyjson::dumps_with(value, &Style::ASCII)
 }
 
 /// `{**a, **b}`: `b`'s keys update `a` in place, new ones appended.

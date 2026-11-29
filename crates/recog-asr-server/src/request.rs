@@ -166,7 +166,7 @@ fn number(form: &FormData, name: &str, errors: &mut Vec<Value>) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::form;
-    use crate::json;
+    use recog_core::pyjson;
 
     fn urlencoded(body: &str) -> FormData {
         form::parse(Some(b"application/x-www-form-urlencoded"), body.as_bytes()).unwrap()
@@ -176,7 +176,7 @@ mod tests {
     fn no_file_and_a_bad_temperature_when_validated_then_both_errors_in_order() {
         let errors = transcription(&urlencoded("temperature=abc"), "gigaam").unwrap_err();
         assert_eq!(
-            json::render(&Value::Array(errors)).unwrap(),
+            pyjson::response(&Value::Array(errors)).unwrap(),
             r#"[{"type":"missing","loc":["body","file"],"msg":"Field required","input":null},{"type":"float_parsing","loc":["body","temperature"],"msg":"Input should be a valid number, unable to parse string as a number","input":"abc"}]"#
         );
     }
@@ -227,7 +227,7 @@ mod tests {
         ]);
         let errors = transcription(&form, "gigaam").unwrap_err();
         assert_eq!(
-            json::render(&Value::Array(errors)).unwrap(),
+            pyjson::response(&Value::Array(errors)).unwrap(),
             r#"[{"type":"string_type","loc":["body","model"],"msg":"Input should be a valid string","input":{"filename":"m.txt","size":3}},{"type":"float_type","loc":["body","temperature"],"msg":"Input should be a valid number","input":{"filename":"t.txt","size":1}}]"#
         );
     }
@@ -236,7 +236,7 @@ mod tests {
     fn a_file_sent_as_text_when_validated_then_pydantics_value_error() {
         let errors = transcription(&urlencoded("file=abc"), "gigaam").unwrap_err();
         assert_eq!(
-            json::render(&errors[0]).unwrap(),
+            pyjson::response(&errors[0]).unwrap(),
             r#"{"type":"value_error","loc":["body","file"],"msg":"Value error, Expected UploadFile, received: <class 'str'>","input":"abc","ctx":{"error":{}}}"#
         );
     }
