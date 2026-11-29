@@ -24,8 +24,8 @@ are grouped separately, making it clear where a new file belongs.
 | `scripts/` | Release packaging, development checks and benchmarks |
 | `scripts/benchmarks/` | Manually run benchmark and experiment programs |
 | `tests/` | Unit tests and E2E tools/fixtures |
-| `assets/readme/` | Images embedded in the main README |
 | `docs/` | [Guides, decisions, plans, research and experiment reports](README.md) |
+| `docs/images/` | Images embedded in the main README |
 | `docs/bmad/` | BMAD brainstorming, specs and stories |
 | [`docs/archive/openspec/`](archive/openspec/) | Historical OpenSpec specifications and change proposals |
 | `.local/examples/` | Gitignored sample recordings and transcripts |
