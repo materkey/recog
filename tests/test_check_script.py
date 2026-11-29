@@ -513,68 +513,12 @@ def test_ci_when_gate_measures_rust_then_a_pinned_cargo_llvm_cov_and_llvm_tools_
     assert re.fullmatch(r"cargo-llvm-cov@\d+\.\d+\.\d+", installs[0])
 
 
-@pytest.mark.parametrize(
-    "forced,missing", [(True, True), (True, False), (False, True), (False, False)]
-)
-def test_push_baseline_when_previous_commit_missing_then_only_forced_push_uses_parent(
-    workflow, repo, tmp_path, forced, missing
-):
-    for message in ("base", "middle", "head"):
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--allow-empty",
-                "-qm",
-                message,
-            ],
-            cwd=repo,
-            check=True,
-        )
-    previous = (
-        "f" * 40
-        if missing
-        else subprocess.check_output(
-            ["git", "rev-parse", "HEAD~2"],
-            cwd=repo,
-            text=True,
-        ).strip()
-    )
-    expected = (
-        subprocess.check_output(
-            ["git", "rev-parse", "HEAD^"],
-            cwd=repo,
-            text=True,
-        ).strip()
-        if forced and missing
-        else previous
-    )
-    output = tmp_path / "github-env"
+def test_push_to_main_when_selecting_the_baseline_then_the_script_reads_accepted_runs(workflow):
     step = next(s for s in _steps(workflow) if s.get("name") == "Select quality baseline")
-    result = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
-        cwd=repo,
-        env={
-            **os.environ,
-            "PR_BASE": "",
-            "PUSH_BEFORE": previous,
-            "PUSH_FORCED": str(forced).lower(),
-            "GITHUB_REF": "refs/heads/main",
-            "GITHUB_ENV": str(output),
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert output.read_text() == f"RECOG_QUALITY_BASE={expected}\n"
-    assert ("::warning::" in result.stdout) == (forced and missing)
+    assert step["run"].strip() == "python scripts/quality_baseline.py"
+    assert set(step["env"]) == {"PR_BASE", "GH_TOKEN", "WORKFLOW_FILE"}
+    assert (REPO_ROOT / ".github/workflows" / step["env"]["WORKFLOW_FILE"]) == WORKFLOW
+    assert workflow["permissions"] == {"contents": "read", "actions": "read"}
 
 
 @pytest.mark.parametrize("quality_exit", [0, 1])

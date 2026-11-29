@@ -35,6 +35,15 @@ RECOG_QUALITY_BASE=origin/main ./scripts/check.sh
 python3 scripts/quality.py --style-only --base origin/main
 ```
 
+CI picks the target with `scripts/quality_baseline.py`: a pull request is compared
+with its base, a push to main with the newest commit of its history whose CI run on
+main succeeded, and any other branch with `origin/main`. A push to main is not
+compared with the previous push: a failed run must stay failed until its regression
+is fixed, and the previous push as the baseline let the next push take the regressed
+tree as its starting point and pass. When none of the last 100 accepted commits is in
+the history, after a rewrite of main, the parent commit is the baseline and the run
+says so in a warning.
+
 A plain `./scripts/check.sh` runs that `--style-only` check against the local
 `origin/main` before its single pytest run. The target ref is used as last
 fetched; a stale ref only widens the compared range. A missing ref,
