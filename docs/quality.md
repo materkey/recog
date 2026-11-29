@@ -109,6 +109,11 @@ run also builds the dependencies with instrumentation.
   demand a repository-wide duplication cleanup. A pair is a duplicate by its text
   or, for Rust, by its structure: the same function written again under other
   names (a pair found only this way has `"structure": true` in the report).
+  A pair is known by its two function identities, which include the signature:
+  renaming one of its functions, changing its parameters or moving it alone to
+  another file makes the pair a new one, and the gate fails. That is the moment
+  to merge the two; an exception is for a pair whose duplication is the better
+  design, not for getting a red run green.
 - Erosion fails per function, measured as SCB defines it: a function is
   complex when its cyclomatic or its cognitive complexity is **greater than
   10**, and its mass is that complexity times the square root of its lines.
