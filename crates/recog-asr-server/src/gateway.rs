@@ -14,19 +14,16 @@
 //! resolve, for example); a backend's error body is read as UTF-8 whatever charset it
 //! names; requests run concurrently, where Python's handler shares one event loop.
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::io::ErrorKind;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::header;
 use axum::response::Response;
-use recog_core::py;
 use recog_core::pyjson::{self, Map, Value};
+use recog_core::{multipart, py};
 
 use crate::config::GatewayConfig;
 use crate::form::latin1;
@@ -222,58 +219,6 @@ fn models() -> Response {
     http::json(200, &object([("object", Value::from("list")), ("data", Value::Array(data))]))
 }
 
-/// A multipart boundary: 32 random hex digits, as httpx's `os.urandom(16).hex()`.
-fn boundary() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let state = RandomState::new();
-    let mut text = String::with_capacity(32);
-    for _ in 0..2 {
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-        text.push_str(&format!("{:016x}", hasher.finish()));
-    }
-    text
-}
-
-/// httpx's `_format_form_param`: `"` and `\` escaped, control characters but ESC
-/// percent-encoded.
-fn form_param(name: &str, value: &str) -> String {
-    let mut out = format!("{name}=\"");
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("%22"),
-            '\\' => out.push_str("\\\\"),
-            c if u32::from(c) <= 0x1f && c != '\u{1b}' => out.push_str(&format!("%{:02X}", u32::from(c))),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// The body httpx's `MultipartStream` writes for `data=` then `files=`.
-fn multipart(boundary: &str, fields: &[(&str, String)], filename: &str, content_type: &str, file: &[u8]) -> Vec<u8> {
-    let mut body = Vec::with_capacity(file.len() + 1024);
-    for (name, value) in fields {
-        body.extend_from_slice(
-            format!("--{boundary}\r\nContent-Disposition: form-data; {}\r\n\r\n{value}\r\n", form_param("name", name))
-                .as_bytes(),
-        );
-    }
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!(
-            "Content-Disposition: form-data; {}; {}\r\nContent-Type: {content_type}\r\n\r\n",
-            form_param("name", "file"),
-            form_param("filename", filename)
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(file);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    body
-}
-
 /// The data fields `transcribe` sends, in its order.
 fn fields(t: &Transcription) -> Vec<(&'static str, String)> {
     let mut data = vec![("model", t.model.clone()), ("response_format", t.response_format.clone())];
@@ -305,8 +250,8 @@ async fn transcribe(gateway: Arc<Gateway>, request: Request) -> Response {
     let backend = gateway.url(target).to_owned();
     let filename = if t.file.filename.is_empty() { "audio.wav" } else { t.file.filename.as_str() };
     let file_type = t.file.content_type.as_deref().filter(|c| !c.is_empty()).unwrap_or("application/octet-stream");
-    let boundary = boundary();
-    let payload = multipart(&boundary, &fields(&t), filename, file_type, &t.file.data);
+    let boundary = multipart::boundary();
+    let payload = multipart::body(&boundary, &fields(&t), filename, file_type, &t.file.data);
     log::info(&format!(
         "→ {backend}  model={}  bytes={}  fmt={}  lang={}  ts_gran={}",
         t.model,
@@ -337,22 +282,6 @@ async fn transcribe(gateway: Arc<Gateway>, request: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_file_name_with_quotes_and_controls_when_formatted_then_httpx_escaping() {
-        assert_eq!(form_param("filename", "a\"b\\c\nd\u{1b}.wav"), "filename=\"a%22b\\\\c%0Ad\u{1b}.wav\"");
-    }
-
-    #[test]
-    fn a_transcription_when_forwarded_then_httpxs_multipart_body() {
-        let body = multipart("B", &[("model", "gigaam".to_owned())], "a.wav", "audio/wav", b"RIFF");
-        assert_eq!(
-            String::from_utf8(body).unwrap(),
-            "--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngigaam\r\n\
-             --B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\
-             Content-Type: audio/wav\r\n\r\nRIFF\r\n--B--\r\n"
-        );
-    }
 
     #[test]
     fn urls_without_an_http_scheme_when_checked_then_httpxs_messages() {

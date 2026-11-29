@@ -22,14 +22,12 @@
 //! hand the value on.
 
 use std::collections::VecDeque;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use recog_core::py;
 use recog_core::pyjson::{self, Value};
+use recog_core::{multipart, py};
 
 use super::wavo::WavoAsr;
 use super::{AsrError, Clip, Transcription, Word};
@@ -62,19 +60,6 @@ fn duration(seconds: f64) -> Option<Duration> {
     Duration::try_from_secs_f64(seconds).ok()
 }
 
-/// A multipart boundary: 32 random hex digits, as httpx's `os.urandom(16).hex()`.
-fn boundary() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let state = RandomState::new();
-    let mut text = String::with_capacity(32);
-    for _ in 0..2 {
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-        text.push_str(&format!("{:016x}", hasher.finish()));
-    }
-    text
-}
-
 /// `_wav_bytes`: float32 mono as a WAV file (IEEE float, a `fact` chunk), as
 /// soundfile's `subtype="FLOAT"` writes it, without libsndfile's `PEAK` chunk.
 #[must_use]
@@ -101,27 +86,6 @@ pub fn wav_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out
-}
-
-/// The multipart body httpx builds from `data=` then `files=`, and its boundary.
-fn multipart(fields: &[(&str, &str)], filename: &str, file: &[u8]) -> (String, Vec<u8>) {
-    let boundary = boundary();
-    let mut body = Vec::with_capacity(file.len() + 512);
-    for (name, value) in fields {
-        body.extend_from_slice(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
-        );
-    }
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\
-             Content-Type: audio/wav\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(file);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    (boundary, body)
 }
 
 /// `float(x)` of a JSON value, None where Python would raise.
@@ -237,7 +201,8 @@ impl RemoteAsrClient {
         wav: &[u8],
         timeout: Option<Duration>,
     ) -> Result<Value, String> {
-        let (boundary, body) = multipart(fields, filename, wav);
+        let boundary = multipart::boundary();
+        let body = multipart::body(&boundary, fields, filename, "audio/wav", wav);
         let mut response = self
             .agent
             .post(format!("{}/v1/audio/transcriptions", self.base_url))
