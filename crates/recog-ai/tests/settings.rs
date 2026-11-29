@@ -8,8 +8,9 @@ use std::sync::{Arc, Barrier};
 use recog_ai::AiError;
 use recog_ai::defaults::{COPILOT_PROMPT, DEFAULT_MODELS};
 use recog_ai::install::LegacyEnv;
-use recog_ai::json::{Json, object};
+use recog_ai::json::{Value, object};
 use recog_ai::settings::{AiSettingsStore, Fallback, ResolvedTask, render_prompt, variables};
+use recog_core::pyjson;
 
 fn store_in(dir: &Path, legacy: LegacyEnv) -> AiSettingsStore {
     AiSettingsStore::new(dir.join("data"), Some(dir.join("prompts"))).with_legacy_env(legacy)
@@ -19,8 +20,8 @@ fn store(dir: &Path) -> AiSettingsStore {
     store_in(dir, LegacyEnv::default())
 }
 
-fn json(text: &str) -> Json {
-    Json::parse(text).unwrap()
+fn json(text: &str) -> Value {
+    pyjson::loads(text).unwrap()
 }
 
 fn resolve(store: &AiSettingsStore, task_id: &str) -> ResolvedTask {
@@ -45,7 +46,7 @@ fn missing_settings_when_read_then_defaults_without_creating_data() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
     assert_eq!(
-        Json::Object(store.read().unwrap()),
+        Value::Object(store.read().unwrap()),
         json(r#"{"version": 1, "revision": "defaults", "models": {}, "tasks": {}, "access": "unasked"}"#)
     );
     let view = store.view().unwrap();
@@ -337,7 +338,7 @@ fn copilot_literal_policy_when_saved_then_braces_are_not_template_variables() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
     let prompt = format!("{COPILOT_PROMPT}\nExample: {{unknown}} {{\"json\": true}}");
-    store.write_task("copilot", &object([("prompt", Json::from(prompt.as_str()))]), None).unwrap();
+    store.write_task("copilot", &object([("prompt", Value::from(prompt.as_str()))]), None).unwrap();
     assert_eq!(resolve(&store, "copilot").prompt, prompt);
     assert!(resolve(&store, "copilot").required_placeholders.is_empty());
 }
@@ -379,7 +380,7 @@ fn revision_conflict_when_parallel_drafts_saved_then_one_wins() {
             let (store, barrier, revision) = (store.clone(), barrier.clone(), revision.clone());
             std::thread::spawn(move || {
                 barrier.wait();
-                store.write_models(&object([("codex", Json::from(model))]), Some(&revision))
+                store.write_models(&object([("codex", Value::from(model))]), Some(&revision))
             })
         })
         .collect();
@@ -428,10 +429,10 @@ fn corrupt_settings_when_read_or_written_then_error_preserves_file() {
 
 #[test]
 fn invalid_file_schema_when_read_then_visible_failure() {
-    let mutations: [(&str, Json); 6] = [
-        ("secret", Json::from("do not accept")),
-        ("version", Json::Bool(true)),
-        ("revision", Json::from("defaults")),
+    let mutations: [(&str, Value); 6] = [
+        ("secret", Value::from("do not accept")),
+        ("version", Value::Bool(true)),
+        ("revision", Value::from("defaults")),
         ("tasks", json(r#"{"title": {"unknown": true}}"#)),
         ("models", json(r#"{"api_key": "secret"}"#)),
         ("tasks", json(r#"{"title": {"prompt": "{unknown}"}}"#)),
@@ -442,7 +443,7 @@ fn invalid_file_schema_when_read_then_visible_failure() {
         store.write_models(&json("{}"), None).unwrap();
         let mut raw = store.read().unwrap();
         raw.insert(key.to_owned(), value);
-        std::fs::write(&store.path, Json::Object(raw).dumps(None)).unwrap();
+        std::fs::write(&store.path, pyjson::dumps(&Value::Object(raw), None)).unwrap();
         let before = std::fs::read(&store.path).unwrap();
         assert!(
             matches!(store.write_models(&json(r#"{"codex": "new"}"#), None), Err(AiError::SettingsRead(_))),
@@ -459,7 +460,7 @@ fn total_limit_when_many_large_prompts_saved_then_previous_file_preserved() {
     for number in 0..10 {
         write_prompt(&store, &format!("p{number}.md"), "---\nname: Large\n---\n{transcript}");
     }
-    let values = object([("prompt", Json::from(format!("{}{{transcript}}", "x".repeat(31900))))]);
+    let values = object([("prompt", Value::from(format!("{}{{transcript}}", "x".repeat(31900))))]);
     for number in 0..8 {
         store.write_task(&format!("saved:p{number}"), &values, None).unwrap();
     }
@@ -491,7 +492,7 @@ fn scenario_given_claude_effort_when_saved_and_reset_then_roundtrips_independent
         for effort in ["", "low", "medium", "high", "xhigh", "max"] {
             let dir = tempfile::tempdir().unwrap();
             let store = AiSettingsStore::new(dir.path(), None).with_legacy_env(LegacyEnv::default());
-            store.write_task(task_id, &object([("claude_effort", Json::from(effort))]), None).unwrap();
+            store.write_task(task_id, &object([("claude_effort", Value::from(effort))]), None).unwrap();
             assert_eq!(resolve(&store, task_id).claude_effort, effort);
             store.reset_task(task_id, None).unwrap();
             assert_eq!(resolve(&store, task_id).claude_effort, "");
@@ -501,7 +502,7 @@ fn scenario_given_claude_effort_when_saved_and_reset_then_roundtrips_independent
 
 #[test]
 fn invalid_claude_effort_given_save_when_validated_then_no_file_created() {
-    for value in [Json::from("minimal"), Json::from("auto"), Json::from("--max"), Json::Int(1), Json::Null] {
+    for value in [Value::from("minimal"), Value::from("auto"), Value::from("--max"), Value::Int(1), Value::Null] {
         let dir = tempfile::tempdir().unwrap();
         let store = AiSettingsStore::new(dir.path(), None).with_legacy_env(LegacyEnv::default());
         let error = store.write_task("copilot", &object([("claude_effort", value)]), None).unwrap_err();

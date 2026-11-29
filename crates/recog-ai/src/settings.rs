@@ -16,13 +16,15 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 
+use recog_core::pyjson;
+
 use crate::access::{Access, has_finished_meeting};
 use crate::defaults::{
     CLAUDE_EFFORTS, DEFAULT_MODELS, DEFAULT_TASKS, PLACEHOLDERS, PROVIDERS, REASONING_EFFORTS, default_task,
 };
 use crate::error::{AiError, Result};
 use crate::install::{LegacyEnv, default_prompts_dir};
-use crate::json::{self, Json, Map};
+use crate::json::{self, Map, Value};
 use crate::prompt_registry::PromptRegistry;
 use crate::pytext;
 use crate::template::template_variables;
@@ -43,14 +45,14 @@ pub type Snapshot = Map;
 /// The AI functions level of a validated snapshot; a file without the field is from
 /// before the level existed and counts as `Automatic`.
 pub fn access_of(snapshot: &Snapshot) -> Access {
-    snapshot.get("access").and_then(Json::as_str).and_then(Access::parse).unwrap_or(Access::Automatic)
+    snapshot.get("access").and_then(Value::as_str).and_then(Access::parse).unwrap_or(Access::Automatic)
 }
 
 fn value_error(message: impl Into<String>) -> AiError {
     AiError::Value(message.into())
 }
 
-fn known_fields<'a>(value: &'a Json, allowed: &[&str], label: &str) -> Result<&'a Map> {
+fn known_fields<'a>(value: &'a Value, allowed: &[&str], label: &str) -> Result<&'a Map> {
     let Some(map) = value.as_object() else {
         return Err(value_error(format!("{label} must be an object")));
     };
@@ -63,7 +65,7 @@ fn known_fields<'a>(value: &'a Json, allowed: &[&str], label: &str) -> Result<&'
 }
 
 /// `_models`: provider → model, blank values dropped (they mean "inherit").
-pub fn validate_models(value: &Json) -> Result<IndexMap<String, String>> {
+pub fn validate_models(value: &Value) -> Result<IndexMap<String, String>> {
     let map = known_fields(value, &PROVIDERS, "models")?;
     let mut normalized = IndexMap::new();
     for (provider, model) in map {
@@ -103,7 +105,7 @@ fn valid_task_id(task_id: &str) -> Result<()> {
 }
 
 /// `_task_values`: the canonical override of one scenario, fields in a fixed order.
-pub fn task_values(task_id: &str, values: &Json) -> Result<Map> {
+pub fn task_values(task_id: &str, values: &Value) -> Result<Map> {
     valid_task_id(task_id)?;
     let values = known_fields(values, &TASK_FIELDS, "task")?;
     let mut normalized = Map::new();
@@ -111,14 +113,14 @@ pub fn task_values(task_id: &str, values: &Json) -> Result<Map> {
         if let Some(value) = values.get(field)
             && let Some(value) = check(task_id, value)?
         {
-            normalized.insert(field.into(), value);
+            normalized.insert(field, value);
         }
     }
     Ok(normalized)
 }
 
 /// The canonical value of one field of a scenario's override; `None` leaves it out.
-type FieldCheck = fn(&str, &Json) -> Result<Option<Json>>;
+type FieldCheck = fn(&str, &Value) -> Result<Option<Value>>;
 
 /// The fields of an override in the order they are checked and written.
 const TASK_FIELD_CHECKS: [(&str, FieldCheck); 6] = [
@@ -130,17 +132,17 @@ const TASK_FIELD_CHECKS: [(&str, FieldCheck); 6] = [
     ("claude_effort", claude_effort_value),
 ];
 
-fn enabled_value(task_id: &str, enabled: &Json) -> Result<Option<Json>> {
-    let Json::Bool(enabled) = enabled else {
+fn enabled_value(task_id: &str, enabled: &Value) -> Result<Option<Value>> {
+    let Value::Bool(enabled) = enabled else {
         return Err(value_error("Enabled must be a boolean for Copilot"));
     };
     if task_id != "copilot" {
         return Err(value_error("Enabled must be a boolean for Copilot"));
     }
-    Ok(Some(Json::Bool(*enabled)))
+    Ok(Some(Value::Bool(*enabled)))
 }
 
-fn prompt_value(task_id: &str, prompt: &Json) -> Result<Option<Json>> {
+fn prompt_value(task_id: &str, prompt: &Value) -> Result<Option<Value>> {
     let valid = prompt.as_str().filter(|prompt| {
         !pytext::strip(prompt).is_empty() && pytext::char_len(prompt) <= MAX_PROMPT_CHARS && !prompt.contains('\0')
     });
@@ -150,12 +152,12 @@ fn prompt_value(task_id: &str, prompt: &Json) -> Result<Option<Json>> {
     if task_id != "copilot" && !template_variables(prompt)?.contains("transcript") {
         return Err(value_error("Prompt must include {transcript}"));
     }
-    Ok(Some(Json::from(prompt)))
+    Ok(Some(Value::from(prompt)))
 }
 
-fn providers_value(_task_id: &str, providers: &Json) -> Result<Option<Json>> {
+fn providers_value(_task_id: &str, providers: &Value) -> Result<Option<Value>> {
     let allowed = &PROVIDERS;
-    let names: Option<Vec<&str>> = providers.as_array().and_then(|items| items.iter().map(Json::as_str).collect());
+    let names: Option<Vec<&str>> = providers.as_array().and_then(|items| items.iter().map(Value::as_str).collect());
     let valid = names.filter(|names| {
         (1..=allowed.len()).contains(&names.len())
             && names.iter().all(|name| allowed.contains(name))
@@ -164,26 +166,26 @@ fn providers_value(_task_id: &str, providers: &Json) -> Result<Option<Json>> {
     let Some(names) = valid else {
         return Err(value_error("Invalid provider selection"));
     };
-    Ok(Some(Json::from(names.iter().map(|name| name.to_string()).collect::<Vec<_>>())))
+    Ok(Some(Value::from(names.iter().map(|name| name.to_string()).collect::<Vec<_>>())))
 }
 
-fn models_value(_task_id: &str, models: &Json) -> Result<Option<Json>> {
+fn models_value(_task_id: &str, models: &Value) -> Result<Option<Value>> {
     let models = validate_models(models)?;
     Ok((!models.is_empty()).then(|| json::string_map(&models)))
 }
 
-fn reasoning_effort_value(_task_id: &str, effort: &Json) -> Result<Option<Json>> {
+fn reasoning_effort_value(_task_id: &str, effort: &Value) -> Result<Option<Value>> {
     let Some(effort) = effort.as_str().filter(|effort| REASONING_EFFORTS.contains(effort)) else {
         return Err(value_error("Invalid Codex reasoning effort"));
     };
-    Ok(Some(Json::from(effort)))
+    Ok(Some(Value::from(effort)))
 }
 
-fn claude_effort_value(_task_id: &str, effort: &Json) -> Result<Option<Json>> {
+fn claude_effort_value(_task_id: &str, effort: &Value) -> Result<Option<Value>> {
     let Some(effort) = effort.as_str().filter(|effort| CLAUDE_EFFORTS.contains(effort)) else {
         return Err(value_error("Invalid Claude effort"));
     };
-    Ok(Some(Json::from(effort)))
+    Ok(Some(Value::from(effort)))
 }
 
 /// A scenario after precedence is applied (`resolve_task`).
@@ -213,28 +215,28 @@ pub struct ResolvedTask {
 
 impl ResolvedTask {
     /// The dict `resolve_task` returns, keys in its order.
-    pub fn to_json(&self) -> Json {
+    pub fn to_json(&self) -> Value {
         let mut map = Map::new();
-        map.insert("id".into(), Json::from(self.id.as_str()));
-        map.insert("label".into(), Json::from(self.label.as_str()));
+        map.insert("id", Value::from(self.id.as_str()));
+        map.insert("label", Value::from(self.label.as_str()));
         if let Some(enabled) = self.enabled {
-            map.insert("enabled".into(), Json::Bool(enabled));
+            map.insert("enabled", Value::Bool(enabled));
         }
-        map.insert("prompt".into(), Json::from(self.prompt.as_str()));
-        map.insert("default_prompt".into(), Json::from(self.default_prompt.as_str()));
-        map.insert("providers".into(), Json::from(self.providers.clone()));
-        map.insert("allowed_providers".into(), Json::from(self.allowed_providers.clone()));
-        map.insert("multiple".into(), Json::Bool(self.multiple));
-        map.insert("models".into(), json::string_map(&self.models));
-        map.insert("model_overrides".into(), json::string_map(&self.model_overrides));
-        map.insert("reasoning_effort".into(), Json::from(self.reasoning_effort.as_str()));
-        map.insert("claude_effort".into(), Json::from(self.claude_effort.as_str()));
-        map.insert("placeholders".into(), Json::from(self.placeholders.clone()));
-        map.insert("required_placeholders".into(), Json::from(self.required_placeholders.clone()));
-        map.insert("apply_mode".into(), Json::from(self.apply_mode.as_str()));
-        map.insert("customized".into(), Json::Bool(self.customized));
-        map.insert("revision".into(), Json::from(self.revision.as_str()));
-        Json::Object(map)
+        map.insert("prompt", Value::from(self.prompt.as_str()));
+        map.insert("default_prompt", Value::from(self.default_prompt.as_str()));
+        map.insert("providers", Value::from(self.providers.clone()));
+        map.insert("allowed_providers", Value::from(self.allowed_providers.clone()));
+        map.insert("multiple", Value::Bool(self.multiple));
+        map.insert("models", json::string_map(&self.models));
+        map.insert("model_overrides", json::string_map(&self.model_overrides));
+        map.insert("reasoning_effort", Value::from(self.reasoning_effort.as_str()));
+        map.insert("claude_effort", Value::from(self.claude_effort.as_str()));
+        map.insert("placeholders", Value::from(self.placeholders.clone()));
+        map.insert("required_placeholders", Value::from(self.required_placeholders.clone()));
+        map.insert("apply_mode", Value::from(self.apply_mode.as_str()));
+        map.insert("customized", Value::Bool(self.customized));
+        map.insert("revision", Value::from(self.revision.as_str()));
+        Value::Object(map)
     }
 
     /// The selected (first) provider.
@@ -254,13 +256,13 @@ pub struct View {
 }
 
 impl View {
-    pub fn to_json(&self) -> Json {
+    pub fn to_json(&self) -> Value {
         json::object([
-            ("revision", Json::from(self.revision.as_str())),
-            ("access", Json::from(self.access.as_str())),
+            ("revision", Value::from(self.revision.as_str())),
+            ("access", Value::from(self.access.as_str())),
             ("models", json::string_map(&self.models)),
             ("model_overrides", json::string_map(&self.model_overrides)),
-            ("tasks", Json::Array(self.tasks.iter().map(ResolvedTask::to_json).collect())),
+            ("tasks", Value::Array(self.tasks.iter().map(ResolvedTask::to_json).collect())),
         ])
     }
 }
@@ -349,7 +351,7 @@ impl AiSettingsStore {
     }
 
     fn effective_models(&self, snapshot: &Snapshot) -> Result<IndexMap<String, String>> {
-        let saved = snapshot.get("models").and_then(Json::as_object);
+        let saved = snapshot.get("models").and_then(Value::as_object);
         let mut models: IndexMap<String, String> =
             DEFAULT_MODELS.iter().map(|(provider, model)| (provider.to_string(), model.to_string())).collect();
         let legacy = self.legacy();
@@ -359,7 +361,7 @@ impl AiSettingsStore {
             }
             let value = legacy.model(provider);
             if !pytext::strip(value).is_empty() {
-                models.extend(validate_models(&json::object([(provider, Json::from(value))]))?);
+                models.extend(validate_models(&json::object([(provider, Value::from(value))]))?);
             }
         }
         if let Some(saved) = saved {
@@ -397,7 +399,7 @@ impl AiSettingsStore {
             return Ok(Definition { label: config.name, prompt: config.template, multiple: false, providers: None });
         }
         if let Some(prompt) = fallback.prompt {
-            task_values(task_id, &json::object([("prompt", Json::from(prompt))]))?;
+            task_values(task_id, &json::object([("prompt", Value::from(prompt))]))?;
             let label = fallback.label.filter(|label| !label.is_empty()).unwrap_or(task_id);
             return Ok(Definition {
                 label: label.to_owned(),
@@ -422,7 +424,7 @@ impl AiSettingsStore {
         };
         let definition = self.definition(task_id, fallback)?;
         let override_values = task_override(&snapshot, task_id);
-        let text = |key: &str| override_values.get(key).and_then(Json::as_str).map(str::to_owned);
+        let text = |key: &str| override_values.get(key).and_then(Value::as_str).map(str::to_owned);
         let effort = text("reasoning_effort").unwrap_or_else(|| self.legacy_reasoning_effort());
         if !REASONING_EFFORTS.contains(&effort.as_str()) {
             return Err(value_error("Invalid legacy CODEX_REASONING_EFFORT"));
@@ -436,7 +438,7 @@ impl AiSettingsStore {
         Ok(ResolvedTask {
             id: task_id.to_owned(),
             label: definition.label,
-            enabled: copilot.then(|| !matches!(override_values.get("enabled"), Some(Json::Bool(false)))),
+            enabled: copilot.then(|| !matches!(override_values.get("enabled"), Some(Value::Bool(false)))),
             prompt: text("prompt").unwrap_or_else(|| definition.prompt.clone()),
             default_prompt: definition.prompt,
             providers,
@@ -450,7 +452,7 @@ impl AiSettingsStore {
             required_placeholders: shape.required_placeholders,
             apply_mode: shape.apply_mode,
             customized: !override_values.is_empty(),
-            revision: snapshot.get("revision").and_then(Json::as_str).unwrap_or_default().to_owned(),
+            revision: snapshot.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned(),
             access: access_of(&snapshot),
         })
     }
@@ -478,13 +480,13 @@ impl AiSettingsStore {
             .collect::<Result<Vec<_>>>()?;
         let model_overrides = snapshot
             .get("models")
-            .and_then(Json::as_object)
+            .and_then(Value::as_object)
             .map(|models| {
                 models.iter().map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned())).collect()
             })
             .unwrap_or_default();
         Ok(View {
-            revision: snapshot.get("revision").and_then(Json::as_str).unwrap_or_default().to_owned(),
+            revision: snapshot.get("revision").and_then(Value::as_str).unwrap_or_default().to_owned(),
             access: access_of(snapshot),
             models,
             model_overrides,
@@ -518,14 +520,14 @@ impl AiSettingsStore {
         let mut snapshot = self.read()?;
         check_revision(&snapshot, expected_revision)?;
         update(&mut snapshot);
-        snapshot.insert("revision".into(), Json::from(uuid::Uuid::new_v4().to_string()));
-        let raw = Json::Object(snapshot);
+        snapshot.insert("revision", Value::from(uuid::Uuid::new_v4().to_string()));
+        let raw = Value::Object(snapshot);
         validate_raw(&raw)?;
-        let Json::Object(snapshot) = raw else { unreachable!() };
+        let Value::Object(snapshot) = raw else { unreachable!() };
         // Resolve before committing so that a failing view cannot report an error after
         // the user's settings have changed.
         let view = self.view_of(&snapshot)?;
-        self.replace_file(&(Json::Object(snapshot).dumps(Some(2)) + "\n"))?;
+        self.replace_file(&(pyjson::dumps(&Value::Object(snapshot), Some(2)) + "\n"))?;
         Ok(view)
     }
 
@@ -545,16 +547,16 @@ impl AiSettingsStore {
     }
 
     /// Replace the given global model overrides; a blank value removes one.
-    pub fn write_models(&self, models: &Json, expected_revision: Option<&str>) -> Result<View> {
+    pub fn write_models(&self, models: &Value, expected_revision: Option<&str>) -> Result<View> {
         let normalized = validate_models(models)?;
         let given: Vec<String> = models.as_object().map(|map| map.keys().cloned().collect()).unwrap_or_default();
         self.mutate(expected_revision, |snapshot| {
             let saved = object_entry(snapshot, "models");
             for provider in &given {
-                saved.shift_remove(provider);
+                saved.remove(provider);
             }
             for (provider, model) in normalized {
-                saved.insert(provider, Json::Str(model));
+                saved.insert(provider, Value::Str(model));
             }
         })
     }
@@ -566,7 +568,7 @@ impl AiSettingsStore {
             return Err(value_error("Invalid AI access"));
         }
         self.mutate(expected_revision, |snapshot| {
-            snapshot.insert("access".into(), Json::from(access.as_str()));
+            snapshot.insert("access", Value::from(access.as_str()));
         })
     }
 
@@ -583,20 +585,20 @@ impl AiSettingsStore {
         }
         let access = if has_finished_meeting(meetings_dir) { Access::Automatic } else { Access::Unasked };
         let mut snapshot = Map::new();
-        snapshot.insert("version".into(), Json::Int(1));
-        snapshot.insert("revision".into(), Json::from(uuid::Uuid::new_v4().to_string()));
-        snapshot.insert("models".into(), Json::Object(Map::new()));
-        snapshot.insert("tasks".into(), Json::Object(Map::new()));
+        snapshot.insert("version", Value::Int(1));
+        snapshot.insert("revision", Value::from(uuid::Uuid::new_v4().to_string()));
+        snapshot.insert("models", Value::Object(Map::new()));
+        snapshot.insert("tasks", Value::Object(Map::new()));
         if access == Access::Unasked {
-            snapshot.insert("access".into(), Json::from(access.as_str()));
+            snapshot.insert("access", Value::from(access.as_str()));
         }
-        self.replace_file(&(Json::Object(snapshot).dumps(Some(2)) + "\n"))?;
+        self.replace_file(&(pyjson::dumps(&Value::Object(snapshot), Some(2)) + "\n"))?;
         Ok(access)
     }
 
     /// Replace one scenario's override (an empty one removes it). Copilot keeps its
     /// on/off switch unless the values set it.
-    pub fn write_task(&self, task_id: &str, values: &Json, expected_revision: Option<&str>) -> Result<View> {
+    pub fn write_task(&self, task_id: &str, values: &Value, expected_revision: Option<&str>) -> Result<View> {
         let task_id = if task_id == SAVED_INCREMENT_TASK { INCREMENT_TASK } else { task_id };
         self.definition(task_id, Fallback::default())?;
         let mut normalized = task_values(task_id, values)?;
@@ -606,15 +608,15 @@ impl AiSettingsStore {
                 && !normalized.contains_key("enabled")
                 && let Some(enabled) = tasks.get(task_id).and_then(|previous| previous.get("enabled"))
             {
-                normalized.insert("enabled".into(), enabled.clone());
+                normalized.insert("enabled", enabled.clone());
             }
             if task_id == INCREMENT_TASK {
-                tasks.shift_remove(SAVED_INCREMENT_TASK);
+                tasks.remove(SAVED_INCREMENT_TASK);
             }
             if normalized.is_empty() {
-                tasks.shift_remove(task_id);
+                tasks.remove(task_id);
             } else {
-                tasks.insert(task_id.to_owned(), Json::Object(normalized));
+                tasks.insert(task_id.to_owned(), Value::Object(normalized));
             }
         })
     }
@@ -625,14 +627,14 @@ impl AiSettingsStore {
         self.definition(task_id, Fallback::default())?;
         self.mutate(expected_revision, |snapshot| {
             let tasks = object_entry(snapshot, "tasks");
-            let previous = tasks.shift_remove(task_id);
+            let previous = tasks.remove(task_id);
             if task_id == "copilot"
                 && let Some(enabled) = previous.as_ref().and_then(|previous| previous.get("enabled"))
             {
                 tasks.insert(task_id.to_owned(), json::object([("enabled", enabled.clone())]));
             }
             if task_id == INCREMENT_TASK {
-                tasks.shift_remove(SAVED_INCREMENT_TASK);
+                tasks.remove(SAVED_INCREMENT_TASK);
             }
         })
     }
@@ -640,16 +642,12 @@ impl AiSettingsStore {
 
 /// The object under `key` of a validated snapshot.
 fn object_entry<'a>(snapshot: &'a mut Snapshot, key: &str) -> &'a mut Map {
-    snapshot
-        .entry(key.to_owned())
-        .or_insert_with(|| Json::Object(Map::new()))
-        .as_object_mut()
-        .expect("validated object")
+    snapshot.setdefault(key, Value::Object(Map::new())).as_object_mut().expect("validated object")
 }
 
 /// A conflict when the caller's draft was based on another revision than the file's.
 fn check_revision(snapshot: &Snapshot, expected_revision: Option<&str>) -> Result<()> {
-    let current = snapshot.get("revision").and_then(Json::as_str).unwrap_or_default();
+    let current = snapshot.get("revision").and_then(Value::as_str).unwrap_or_default();
     if expected_revision.is_some_and(|expected| expected != current) {
         return Err(AiError::Conflict("AI settings changed; reload before saving".to_owned()));
     }
@@ -667,8 +665,9 @@ fn private_temporary(parent: &Path, data: &str) -> Result<tempfile::NamedTempFil
 
 /// The saved override of a scenario, empty without one.
 fn task_override(snapshot: &Snapshot, task_id: &str) -> Map {
-    let tasks = snapshot.get("tasks").and_then(Json::as_object);
-    let saved = |id: &str| tasks.and_then(|tasks| tasks.get(id)).and_then(Json::as_object).cloned().unwrap_or_default();
+    let tasks = snapshot.get("tasks").and_then(Value::as_object);
+    let saved =
+        |id: &str| tasks.and_then(|tasks| tasks.get(id)).and_then(Value::as_object).cloned().unwrap_or_default();
     if task_id == INCREMENT_TASK || task_id == SAVED_INCREMENT_TASK {
         // Both historical IDs are read without rewriting the file; the visible
         // scenario wins on a field customized twice.
@@ -680,9 +679,9 @@ fn task_override(snapshot: &Snapshot, task_id: &str) -> Map {
 }
 
 /// The text values of an object of model names, empty for anything else.
-fn text_values(models: Option<&Json>) -> IndexMap<String, String> {
+fn text_values(models: Option<&Value>) -> IndexMap<String, String> {
     models
-        .and_then(Json::as_object)
+        .and_then(Value::as_object)
         .map(|models| {
             models.iter().map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned())).collect()
         })
@@ -702,8 +701,8 @@ fn task_providers(task_id: &str, defined: Option<&[String]>, override_values: &M
     } else {
         defined.map_or_else(|| vec!["codex".into(), "claude".into()], <[String]>::to_vec)
     };
-    if let Some(Json::Array(items)) = override_values.get("providers") {
-        providers = items.iter().filter_map(Json::as_str).map(str::to_owned).collect();
+    if let Some(Value::Array(items)) = override_values.get("providers") {
+        providers = items.iter().filter_map(Value::as_str).map(str::to_owned).collect();
     }
     if task_id == SAVED_INCREMENT_TASK {
         // A saved version holds one result: Codex first when comparison selects both.
@@ -745,11 +744,11 @@ impl TaskShape {
 /// carries no `access` instead).
 fn default_snapshot() -> Snapshot {
     let mut snapshot = Map::new();
-    snapshot.insert("version".into(), Json::Int(1));
-    snapshot.insert("revision".into(), Json::from("defaults"));
-    snapshot.insert("models".into(), Json::Object(Map::new()));
-    snapshot.insert("tasks".into(), Json::Object(Map::new()));
-    snapshot.insert("access".into(), Json::from(Access::Unasked.as_str()));
+    snapshot.insert("version", Value::Int(1));
+    snapshot.insert("revision", Value::from("defaults"));
+    snapshot.insert("models", Value::Object(Map::new()));
+    snapshot.insert("tasks", Value::Object(Map::new()));
+    snapshot.insert("access", Value::from(Access::Unasked.as_str()));
     snapshot
 }
 
@@ -761,68 +760,68 @@ fn parse_snapshot(data: &[u8]) -> Result<Snapshot> {
     }
     let invalid = || AiError::SettingsRead("Invalid AI settings JSON".to_owned());
     let text = decode_json_bytes(data).ok_or_else(invalid)?;
-    let mut raw = Json::parse(&text).map_err(|_| invalid())?;
+    let mut raw = pyjson::loads(&text).map_err(|_| invalid())?;
     drop_retired_features(&mut raw);
     validate_raw(&raw).map_err(|error| AiError::SettingsRead(error.to_string()))?;
     match raw {
-        Json::Object(map) => Ok(map),
+        Value::Object(map) => Ok(map),
         _ => unreachable!("validated as an object"),
     }
 }
 
 /// Settings saved by an earlier version may still hold retired features.
-fn drop_retired_features(raw: &mut Json) {
+fn drop_retired_features(raw: &mut Value) {
     let Some(raw) = raw.as_object_mut() else {
         return;
     };
-    if let Some(models) = raw.get_mut("models").and_then(Json::as_object_mut) {
-        models.shift_remove("openrouter");
+    if let Some(models) = raw.get_mut("models").and_then(Value::as_object_mut) {
+        models.remove("openrouter");
     }
-    let Some(tasks) = raw.get_mut("tasks").and_then(Json::as_object_mut) else {
+    let Some(tasks) = raw.get_mut("tasks").and_then(Value::as_object_mut) else {
         return;
     };
     for retired in ["anchor", "analysis.custom", "analysis.summary"] {
-        tasks.shift_remove(retired);
+        tasks.remove(retired);
     }
-    for values in tasks.values_mut().filter_map(Json::as_object_mut) {
+    for values in tasks.values_mut().filter_map(Value::as_object_mut) {
         drop_task_openrouter(values);
     }
 }
 
 /// OpenRouter out of one task's models and providers; a list it leaves empty goes too.
 fn drop_task_openrouter(values: &mut Map) {
-    if let Some(models) = values.get_mut("models").and_then(Json::as_object_mut)
+    if let Some(models) = values.get_mut("models").and_then(Value::as_object_mut)
         && models.contains_key("openrouter")
     {
-        models.shift_remove("openrouter");
+        models.remove("openrouter");
         if models.is_empty() {
-            values.shift_remove("models");
+            values.remove("models");
         }
     }
-    if let Some(Json::Array(providers)) = values.get_mut("providers")
+    if let Some(Value::Array(providers)) = values.get_mut("providers")
         && providers.iter().any(|provider| provider.as_str() == Some("openrouter"))
     {
         providers.retain(|provider| provider.as_str() != Some("openrouter"));
         if providers.is_empty() {
-            values.shift_remove("providers");
+            values.remove("providers");
         }
     }
 }
 
 /// `_validate_raw`.
-fn validate_raw(raw: &Json) -> Result<()> {
+fn validate_raw(raw: &Value) -> Result<()> {
     let map = known_fields(raw, &["version", "revision", "models", "tasks", "access"], "settings")?;
     validate_header(map)?;
     validate_access(map.get("access"))?;
     let models = &map["models"];
-    if json::string_map(&validate_models(models)?) != *models {
+    if !json::string_map(&validate_models(models)?).py_eq(models) {
         return Err(value_error("Noncanonical model overrides"));
     }
     validate_tasks(&map["tasks"])
 }
 
 /// An absent level (a file from before it existed), or one of the four.
-fn validate_access(access: Option<&Json>) -> Result<()> {
+fn validate_access(access: Option<&Value>) -> Result<()> {
     match access {
         None => Ok(()),
         Some(value) if value.as_str().and_then(Access::parse).is_some() => Ok(()),
@@ -835,23 +834,23 @@ fn validate_header(map: &Map) -> Result<()> {
     if map.len() != 4 + usize::from(map.contains_key("access")) {
         return Err(value_error("Incomplete AI settings"));
     }
-    if !matches!(map.get("version"), Some(Json::Int(1))) {
+    if !matches!(map.get("version"), Some(Value::Int(1))) {
         return Err(value_error("Unsupported AI settings version"));
     }
-    if !map.get("revision").and_then(Json::as_str).is_some_and(is_canonical_uuid) {
+    if !map.get("revision").and_then(Value::as_str).is_some_and(is_canonical_uuid) {
         return Err(value_error("Invalid settings revision"));
     }
     Ok(())
 }
 
 /// At most [`MAX_TASKS`] overrides, each already in its canonical form.
-fn validate_tasks(tasks: &Json) -> Result<()> {
+fn validate_tasks(tasks: &Value) -> Result<()> {
     let tasks = match tasks {
-        Json::Object(tasks) if tasks.len() <= MAX_TASKS => tasks,
+        Value::Object(tasks) if tasks.len() <= MAX_TASKS => tasks,
         _ => return Err(value_error("Invalid task overrides")),
     };
     for (task_id, values) in tasks {
-        if Json::Object(task_values(task_id, values)?) != *values {
+        if !Value::Object(task_values(task_id, values)?).py_eq(values) {
             return Err(value_error("Noncanonical task override"));
         }
     }
@@ -966,10 +965,10 @@ mod tests {
         for step in ["replace", "fsync"] {
             let dir = tempfile::tempdir().unwrap();
             let store = store(dir.path());
-            store.write_models(&json::object([("codex", Json::from("old"))]), None).unwrap();
+            store.write_models(&json::object([("codex", Value::from("old"))]), None).unwrap();
             let before = std::fs::read(&store.path).unwrap();
             fail_at(step);
-            let error = store.write_models(&json::object([("codex", Json::from("new"))]), None).unwrap_err();
+            let error = store.write_models(&json::object([("codex", Value::from("new"))]), None).unwrap_err();
             FAIL_AT.with(|fail| fail.set(None));
             assert!(error.to_string().contains("simulated"), "{step}: {error}");
             assert_eq!(std::fs::read(&store.path).unwrap(), before);
@@ -1012,48 +1011,48 @@ mod tests {
         }
     }
 
-    fn raw_settings(models: Json, tasks: Json) -> Json {
+    fn raw_settings(models: Value, tasks: Value) -> Value {
         json::object([
-            ("version", Json::Int(1)),
-            ("revision", Json::from("0f8fad5b-d9cb-469f-a165-70867728950e")),
+            ("version", Value::Int(1)),
+            ("revision", Value::from("0f8fad5b-d9cb-469f-a165-70867728950e")),
             ("models", models),
             ("tasks", tasks),
         ])
     }
 
-    fn raw_error(raw: &Json) -> String {
+    fn raw_error(raw: &Value) -> String {
         validate_raw(raw).unwrap_err().to_string()
     }
 
     #[test]
     fn malformed_files_given_validate_raw_when_checked_then_python_messages() {
-        let empty = || Json::Object(Map::new());
-        let parse = |text: &str| Json::parse(text).unwrap();
+        let empty = || Value::Object(Map::new());
+        let parse = |text: &str| pyjson::loads(text).unwrap();
         assert!(
             validate_raw(&raw_settings(parse(r#"{"codex": "m"}"#), parse(r#"{"title": {"claude_effort": "max"}}"#)))
                 .is_ok()
         );
-        assert_eq!(raw_error(&Json::Array(Vec::new())), "settings must be an object");
+        assert_eq!(raw_error(&Value::Array(Vec::new())), "settings must be an object");
         let mut extra = raw_settings(empty(), empty());
-        extra.as_object_mut().unwrap().insert("secret".into(), Json::Null);
+        extra.as_object_mut().unwrap().insert("secret", Value::Null);
         assert_eq!(raw_error(&extra), "Unknown settings fields: secret");
         let mut incomplete = raw_settings(empty(), empty());
-        incomplete.as_object_mut().unwrap().shift_remove("tasks");
+        incomplete.as_object_mut().unwrap().remove("tasks");
         assert_eq!(raw_error(&incomplete), "Incomplete AI settings");
-        for version in [Json::Bool(true), Json::Float(1.0), Json::Int(2)] {
+        for version in [Value::Bool(true), Value::Float(1.0), Value::Int(2)] {
             let mut raw = raw_settings(empty(), empty());
-            raw.as_object_mut().unwrap().insert("version".into(), version);
+            raw.as_object_mut().unwrap().insert("version", version);
             assert_eq!(raw_error(&raw), "Unsupported AI settings version");
         }
-        for revision in [Json::from("defaults"), Json::Int(5)] {
+        for revision in [Value::from("defaults"), Value::Int(5)] {
             let mut raw = raw_settings(empty(), empty());
-            raw.as_object_mut().unwrap().insert("revision".into(), revision);
+            raw.as_object_mut().unwrap().insert("revision", revision);
             assert_eq!(raw_error(&raw), "Invalid settings revision");
         }
         assert_eq!(raw_error(&raw_settings(parse(r#"{"codex": " "}"#), empty())), "Noncanonical model overrides");
         assert_eq!(raw_error(&raw_settings(parse(r#"{"codex": 5}"#), empty())), "Model must be text");
-        assert_eq!(raw_error(&raw_settings(empty(), Json::Array(Vec::new()))), "Invalid task overrides");
-        let many = Json::Object((0..=MAX_TASKS).map(|index| (format!("t{index}"), empty())).collect());
+        assert_eq!(raw_error(&raw_settings(empty(), Value::Array(Vec::new()))), "Invalid task overrides");
+        let many = Value::Object((0..=MAX_TASKS).map(|index| (format!("t{index}"), empty())).collect());
         assert_eq!(raw_error(&raw_settings(empty(), many)), "Invalid task overrides");
         let blank_models = parse(r#"{"title": {"prompt": "x {transcript}", "models": {}}}"#);
         assert_eq!(raw_error(&raw_settings(empty(), blank_models)), "Noncanonical task override");
@@ -1061,7 +1060,7 @@ mod tests {
     }
 
     fn task_error(task_id: &str, values: &str) -> String {
-        task_values(task_id, &Json::parse(values).unwrap()).unwrap_err().to_string()
+        task_values(task_id, &pyjson::loads(values).unwrap()).unwrap_err().to_string()
     }
 
     #[test]
@@ -1093,23 +1092,23 @@ mod tests {
 
     #[test]
     fn valid_fields_given_task_values_when_normalized_then_fixed_order_and_blank_models_dropped() {
-        let values = Json::parse(
+        let values = pyjson::loads(
             r#"{"claude_effort": "high", "reasoning_effort": "low", "models": {"codex": "m", "claude": " "},
                 "providers": ["codex", "claude"], "prompt": "P {transcript}"}"#,
         )
         .unwrap();
         assert_eq!(
-            Json::Object(task_values("analysis.increment", &values).unwrap()).dumps(None),
+            pyjson::dumps(&Value::Object(task_values("analysis.increment", &values).unwrap()), None),
             r#"{"prompt": "P {transcript}", "providers": ["codex", "claude"], "models": {"codex": "m"}, "reasoning_effort": "low", "claude_effort": "high"}"#
         );
-        let copilot = Json::parse(r#"{"prompt": "policy", "enabled": false, "models": {"claude": " "}}"#).unwrap();
+        let copilot = pyjson::loads(r#"{"prompt": "policy", "enabled": false, "models": {"claude": " "}}"#).unwrap();
         assert_eq!(
-            Json::Object(task_values("copilot", &copilot).unwrap()).dumps(None),
+            pyjson::dumps(&Value::Object(task_values("copilot", &copilot).unwrap()), None),
             r#"{"enabled": false, "prompt": "policy"}"#
         );
-        let saved = Json::parse(r#"{"providers": ["claude"]}"#).unwrap();
+        let saved = pyjson::loads(r#"{"providers": ["claude"]}"#).unwrap();
         assert_eq!(
-            Json::Object(task_values("saved:notes", &saved).unwrap()).dumps(None),
+            pyjson::dumps(&Value::Object(task_values("saved:notes", &saved).unwrap()), None),
             r#"{"providers": ["claude"]}"#
         );
     }
@@ -1128,12 +1127,12 @@ mod tests {
     fn stale_revision_given_mutate_when_saving_then_conflict_and_file_kept() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
-        let first = store.write_models(&json::object([("codex", Json::from("old"))]), None).unwrap();
+        let first = store.write_models(&json::object([("codex", Value::from("old"))]), None).unwrap();
         let before = std::fs::read(&store.path).unwrap();
-        let error = store.write_models(&json::object([("codex", Json::from("new"))]), Some("stale")).unwrap_err();
+        let error = store.write_models(&json::object([("codex", Value::from("new"))]), Some("stale")).unwrap_err();
         assert!(matches!(&error, AiError::Conflict(message) if message == "AI settings changed; reload before saving"));
         assert_eq!(std::fs::read(&store.path).unwrap(), before);
-        let next = store.write_models(&json::object([("codex", Json::from("new"))]), Some(&first.revision)).unwrap();
+        let next = store.write_models(&json::object([("codex", Value::from("new"))]), Some(&first.revision)).unwrap();
         assert_eq!(next.models["codex"], "new");
         assert_ne!(next.revision, first.revision);
     }

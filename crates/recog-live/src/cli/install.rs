@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use recog_ai::install::LegacyEnv;
-use recog_ai::json::{self, Json};
+use recog_ai::json::{self, Value};
 use recog_ai::settings::{AiSettingsStore, Fallback, validate_models};
 use recog_core::data_dir::get_data_dir;
 use recog_core::install_config::{self, AsrModel, Environ, InstallConfig};
@@ -229,7 +229,7 @@ fn settings_problem(repo_root: &Path, data_dir: &Path, config: &InstallConfig) -
         return Some(format!("Invalid AI settings: {e}"));
     }
     for (provider, model) in [("claude", &config.ai.claude_model), ("codex", &config.ai.codex_model)] {
-        if let Err(e) = validate_models(&json::object([(provider, Json::from(model.as_str()))])) {
+        if let Err(e) = validate_models(&json::object([(provider, Value::from(model.as_str()))])) {
             return Some(format!("Invalid [ai] {provider}_model: {e}"));
         }
     }

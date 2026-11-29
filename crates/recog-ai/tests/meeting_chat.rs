@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use recog_ai::json::Json;
+use recog_ai::json::Value;
 use recog_ai::meeting_chat::{ChatTurn, PROMPT_HISTORY_TURNS, append_turn, build_chat_prompt, clear_turns, read_turns};
 
 fn turn(question: &str, answer: &str) -> ChatTurn {
@@ -93,8 +93,8 @@ fn foreign_field_types_when_read_then_kept_as_python_keeps_them() {
     let line = r#"{"asked_at": 5, "question": "q", "answer": "a", "provider": null, "settings_revision": [1], "transcript_truncated": "yes"}"#;
     std::fs::write(dir.path().join("chat.jsonl"), format!("{line}\n")).unwrap();
     let turns = read_turns(dir.path()).unwrap();
-    assert_eq!(turns[0].asked_at, Json::Int(5));
-    assert_eq!(turns[0].transcript_truncated, Json::from("yes"));
+    assert_eq!(turns[0].asked_at, Value::Int(5));
+    assert_eq!(turns[0].transcript_truncated, Value::from("yes"));
 }
 
 #[test]

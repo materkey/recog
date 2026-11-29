@@ -7,10 +7,10 @@ use std::path::Path;
 
 use common::{Answer, FakeFactory, KeyedFactory, shell_stub, stub_argv, stub_env, stub_stdin};
 use recog_ai::install::LegacyEnv;
-use recog_ai::json::Json;
 use recog_ai::provider::CliProviderFactory;
 use recog_ai::settings::{AiSettingsStore, Fallback, ResolvedTask, variables};
 use recog_ai::title::{generate_title, generate_title_blocking, meeting_title_update, sample_transcript};
+use recog_core::pyjson;
 
 /// A store over `dir`; with no settings file there yet, an installation from before
 /// the AI functions level, which generates titles.
@@ -53,9 +53,10 @@ async fn default_title_settings_when_generated_then_marked_prompt_and_ephemeral_
 async fn saved_claude_title_when_generated_then_selected_model_and_single_pass_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
-    store.write_models(&Json::parse(r#"{"claude": "claude-custom"}"#).unwrap(), None).unwrap();
-    let values =
-        Json::parse(r#"{"providers": ["claude"], "prompt": "{user_name}: {transcript} / {\"outer\":{\"inner\":1}}"}"#);
+    store.write_models(&pyjson::loads(r#"{"claude": "claude-custom"}"#).unwrap(), None).unwrap();
+    let values = pyjson::loads(
+        r#"{"providers": ["claude"], "prompt": "{user_name}: {transcript} / {\"outer\":{\"inner\":1}}"}"#,
+    );
     store.write_task("title", &values.unwrap(), None).unwrap();
     let settings = title_settings(&store);
     let transcript = "literal {user_name} {{braces}} ".repeat(4);
@@ -74,7 +75,11 @@ async fn explicit_model_when_title_generated_then_snapshot_and_saved_settings_un
     let dir = tempfile::tempdir().unwrap();
     let store = store(dir.path());
     store
-        .write_task("title", &Json::parse(r#"{"providers": ["claude"], "models": {"claude": "saved"}}"#).unwrap(), None)
+        .write_task(
+            "title",
+            &pyjson::loads(r#"{"providers": ["claude"], "models": {"claude": "saved"}}"#).unwrap(),
+            None,
+        )
         .unwrap();
     let settings = title_settings(&store);
     let before = std::fs::read(&store.path).unwrap();
@@ -205,7 +210,7 @@ async fn orphan_title_when_generated_then_actual_provider_model_revision_returne
     let saved = store
         .write_task(
             "title",
-            &Json::parse(r#"{"providers": ["claude"], "models": {"claude": "meeting-model"}}"#).unwrap(),
+            &pyjson::loads(r#"{"providers": ["claude"], "models": {"claude": "meeting-model"}}"#).unwrap(),
             None,
         )
         .unwrap();
@@ -249,7 +254,7 @@ const LONG_ROW: &str = r#"{"id": 1, "ts_display": "12:00:00", "speaker": "User",
 async fn meeting_names_and_title_when_orphan_titled_then_prompt_variables_follow_meta() {
     let dir = tempfile::tempdir().unwrap();
     let prompt = r#"{"prompt": "U={user_name} P={participants} T={meeting_title} {transcript}"}"#;
-    store(dir.path()).write_task("title", &Json::parse(prompt).unwrap(), None).unwrap();
+    store(dir.path()).write_task("title", &pyjson::loads(prompt).unwrap(), None).unwrap();
     let meeting = dir.path().join("meetings/m1");
     let meta = r#"{"title": "Old", "participants": {"local": {"name": "User", "is_local": true}, "p2": {"name": "Пётр"}, "p3": {"is_local": 1}}}"#;
     write_meeting(&meeting, meta, &[LONG_ROW]);
@@ -262,7 +267,7 @@ async fn meeting_names_and_title_when_orphan_titled_then_prompt_variables_follow
 async fn meta_without_participants_when_orphan_titled_then_names_are_empty() {
     let dir = tempfile::tempdir().unwrap();
     let prompt = r#"{"prompt": "U=[{user_name}] P=[{participants}] {transcript}"}"#;
-    store(dir.path()).write_task("title", &Json::parse(prompt).unwrap(), None).unwrap();
+    store(dir.path()).write_task("title", &pyjson::loads(prompt).unwrap(), None).unwrap();
     let meeting = dir.path().join("meetings/m1");
     write_meeting(&meeting, r#"{"title": "Old"}"#, &[LONG_ROW]);
     let factory = FakeFactory::new("codex", "m", None, "New title");

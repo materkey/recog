@@ -17,10 +17,6 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 indexmap = "2"
 recog-core = { path = "../recog-core" }
 rustix = { version = "1", features = ["fs"] }
-serde = "1"
-# Without preserve_order on purpose: a workspace-wide feature would change the key order
-# of every other crate's maps. Files are parsed into `json::Json`, which keeps the order.
-serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 # Unicode 15.0, the version of Python 3.12's unicodedata: model names and saved prompt

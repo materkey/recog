@@ -4,8 +4,8 @@ use std::io::{self, IsTerminal as _};
 use std::path::Path;
 use std::process::Command;
 
-use recog_ai::json::{Json, object};
 use recog_core::install_config::InstallConfig;
+use recog_core::pyjson::{self, Value, object};
 use recog_install::permissions::{Grants, probe};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -52,11 +52,11 @@ fn report(root: &Path, config: &InstallConfig, action: &str) -> Result<()> {
         "unknown"
     });
     let states = object([
-        ("microphone", Json::Str(capture.microphone)),
-        ("system-audio", Json::Str(capture.system_audio)),
-        ("zoom", Json::from(zoom)),
+        ("microphone", Value::Str(capture.microphone)),
+        ("system-audio", Value::Str(capture.system_audio)),
+        ("zoom", Value::from(zoom)),
     ]);
-    println!("{}", states.dumps(None));
+    println!("{}", pyjson::dumps(&states, None));
     Ok(())
 }
 

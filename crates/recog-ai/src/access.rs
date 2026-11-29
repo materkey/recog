@@ -6,7 +6,9 @@
 
 use std::path::Path;
 
-use crate::json::Json;
+use recog_core::pyjson;
+
+use crate::json::Value;
 
 /// What recog may send to a provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,6 @@ pub fn has_finished_meeting(meetings_dir: &Path) -> bool {
 
 fn meta_has_ended(meta: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(meta) else { return false };
-    let Ok(meta) = Json::parse(&text) else { return false };
-    meta.get("ended_at").and_then(Json::as_str).is_some_and(|ended| !ended.is_empty())
+    let Ok(meta) = pyjson::loads(&text) else { return false };
+    meta.get("ended_at").and_then(Value::as_str).is_some_and(|ended| !ended.is_empty())
 }

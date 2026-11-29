@@ -1830,8 +1830,6 @@ dependencies = [
  "indexmap",
  "recog-core",
  "rustix",
- "serde",
- "serde_json",
  "tempfile",
  "tokio",
  "unicode-general-category",

@@ -13,6 +13,7 @@ use recog_ai::provider::{
     complete_in_order, mark_ccs_automation, node_env, provider_for_settings, resolve_cli,
 };
 use recog_ai::settings::{AiSettingsStore, Fallback, ResolvedTask};
+use recog_core::pyjson;
 
 const AGENT_ANSWER: &str = r#"{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}"#;
 const TURN_FAILED: &str = r#"{"type":"turn.failed","error":{"message":"stream disconnected"}}"#;
@@ -560,8 +561,7 @@ async fn independent_efforts_given_generation_when_spawned_then_claude_gets_only
             let store =
                 AiSettingsStore::new(dir.path(), Some(dir.path().join("prompts"))).with_legacy_env(Default::default());
             let values =
-                recog_ai::json::Json::parse(&format!(r#"{{"reasoning_effort": "low", "claude_effort": "{effort}"}}"#))
-                    .unwrap();
+                pyjson::loads(&format!(r#"{{"reasoning_effort": "low", "claude_effort": "{effort}"}}"#)).unwrap();
             store.write_task("analysis.increment", &values, None).unwrap();
             let settings = store.resolve_task("analysis.increment", None, Fallback::default()).unwrap();
             let bin = dir.path().join("bin");

@@ -21,9 +21,11 @@ use std::process::{ExitStatus, Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
+use recog_core::pyjson;
+
 use crate::defaults::{DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL};
 use crate::error::{AiError, DISABLED, Result};
-use crate::json::{Json, Map};
+use crate::json::{Map, Value};
 use crate::pytext;
 use crate::settings::ResolvedTask;
 
@@ -467,13 +469,13 @@ fn claude_stream_line(line: &str, full_text: &mut String, sink: &mut ChunkSink<'
     if line.is_empty() {
         return Ok(false);
     }
-    let Ok(event) = Json::parse(line) else {
+    let Ok(event) = pyjson::loads(line) else {
         return Ok(false);
     };
-    let Json::Object(event) = &event else {
+    let Value::Object(event) = &event else {
         return Err(AiError::no_get(event.type_name()));
     };
-    match event.get("type").and_then(Json::as_str) {
+    match event.get("type").and_then(Value::as_str) {
         Some("assistant") => claude_assistant_texts(event, full_text, sink).map(|()| false),
         Some("result") => {
             let result = event.get("result").map_or_else(|| full_text.clone(), chunk_text);
@@ -486,20 +488,20 @@ fn claude_stream_line(line: &str, full_text: &mut String, sink: &mut ChunkSink<'
 
 /// The text blocks of an `assistant` event; each nonempty one is the full text so far.
 fn claude_assistant_texts(event: &Map, full_text: &mut String, sink: &mut ChunkSink<'_>) -> Result<()> {
-    let empty = Json::Object(Default::default());
+    let empty = Value::Object(Default::default());
     let message = event.get("message").unwrap_or(&empty);
-    let Json::Object(message) = message else {
+    let Value::Object(message) = message else {
         return Err(AiError::no_get(message.type_name()));
     };
-    let no_content = Json::Array(Vec::new());
+    let no_content = Value::Array(Vec::new());
     for block in iterate(message.get("content").unwrap_or(&no_content))? {
-        let Json::Object(block) = &block else {
+        let Value::Object(block) = &block else {
             return Err(AiError::no_get(block.type_name()));
         };
-        if block.get("type").and_then(Json::as_str) != Some("text") {
+        if block.get("type").and_then(Value::as_str) != Some("text") {
             continue;
         }
-        let text = block.get("text").cloned().unwrap_or(Json::from(""));
+        let text = block.get("text").cloned().unwrap_or(Value::from(""));
         if text.truthy() {
             // Claude sends the full text each time.
             *full_text = chunk_text(&text);
@@ -510,20 +512,20 @@ fn claude_assistant_texts(event: &Map, full_text: &mut String, sink: &mut ChunkS
 }
 
 /// `for block in value`: a list's items, a string's characters, a dict's keys.
-fn iterate(value: &Json) -> Result<Vec<Json>> {
+fn iterate(value: &Value) -> Result<Vec<Value>> {
     match value {
-        Json::Array(items) => Ok(items.clone()),
-        Json::Str(text) => Ok(text.chars().map(|ch| Json::Str(ch.to_string())).collect()),
-        Json::Object(map) => Ok(map.keys().map(|key| Json::Str(key.clone())).collect()),
+        Value::Array(items) => Ok(items.clone()),
+        Value::Str(text) => Ok(text.chars().map(|ch| Value::Str(ch.to_string())).collect()),
+        Value::Object(map) => Ok(map.keys().map(|key| Value::Str(key.clone())).collect()),
         other => Err(AiError::Type(format!("'{}' object is not iterable", other.type_name()))),
     }
 }
 
 /// A streamed chunk as text: Python passes a non-string value through as it is.
-fn chunk_text(value: &Json) -> String {
+fn chunk_text(value: &Value) -> String {
     match value {
-        Json::Str(text) => text.clone(),
-        Json::Null => String::new(),
+        Value::Str(text) => text.clone(),
+        Value::Null => String::new(),
         other => other.py_str(),
     }
 }
@@ -572,7 +574,7 @@ impl AiProvider for ClaudeCliProvider {
 /// One line of `codex exec --json`.
 #[derive(Debug, PartialEq)]
 enum CodexEvent {
-    Message(Json),
+    Message(Value),
     Done,
 }
 
@@ -580,32 +582,32 @@ enum CodexEvent {
 /// error. `error` events are not fatal: codex also emits its retry notices
 /// ("Reconnecting... 2/5") that way, and a failure that ends the turn is `turn.failed`.
 fn codex_event(line: &str) -> Result<Option<CodexEvent>> {
-    let Ok(event) = Json::parse(line) else {
+    let Ok(event) = pyjson::loads(line) else {
         return Ok(None);
     };
-    let Json::Object(event) = &event else {
+    let Value::Object(event) = &event else {
         return Err(AiError::no_get(event.type_name()));
     };
-    let kind = event.get("type").and_then(Json::as_str);
+    let kind = event.get("type").and_then(Value::as_str);
     if kind == Some("turn.failed") {
-        let empty = Json::Object(Default::default());
+        let empty = Value::Object(Default::default());
         let error = event.get("error").filter(|error| error.truthy()).unwrap_or(&empty);
-        let Json::Object(error) = error else {
+        let Value::Object(error) = error else {
             return Err(AiError::no_get(error.type_name()));
         };
         let message = error.get("message").filter(|message| message.truthy());
-        return Err(AiError::Provider(message.map_or_else(|| "turn failed".to_owned(), Json::py_str)));
+        return Err(AiError::Provider(message.map_or_else(|| "turn failed".to_owned(), Value::py_str)));
     }
     if kind == Some("turn.completed") {
         return Ok(Some(CodexEvent::Done));
     }
-    let empty = Json::Object(Default::default());
+    let empty = Value::Object(Default::default());
     let item = if kind == Some("item.completed") { event.get("item").unwrap_or(&empty) } else { &empty };
-    let Json::Object(item) = item else {
+    let Value::Object(item) = item else {
         return Err(AiError::no_get(item.type_name()));
     };
-    if item.get("type").and_then(Json::as_str) == Some("agent_message") {
-        return Ok(Some(CodexEvent::Message(item.get("text").cloned().unwrap_or(Json::from("")))));
+    if item.get("type").and_then(Value::as_str) == Some("agent_message") {
+        return Ok(Some(CodexEvent::Message(item.get("text").cloned().unwrap_or(Value::from("")))));
     }
     Ok(None)
 }
@@ -667,7 +669,7 @@ fn codex_stream_line(line: &str, full_text: &mut String, sink: &mut ChunkSink<'_
             Ok(true)
         }
         Some(CodexEvent::Message(text)) if text.truthy() => {
-            let Json::Str(text) = text else {
+            let Value::Str(text) = text else {
                 return Err(AiError::Type(format!("agent message text is a {}", text.type_name())));
             };
             full_text.clone_from(&text);
@@ -693,11 +695,11 @@ fn codex_answer(stdout: &str) -> Result<String> {
 }
 
 /// `"\n".join(parts)`, with Python's error for an item that is not a string.
-fn join_texts(parts: Vec<Json>) -> Result<String> {
+fn join_texts(parts: Vec<Value>) -> Result<String> {
     let mut texts = Vec::with_capacity(parts.len());
     for (index, part) in parts.into_iter().enumerate() {
         match part {
-            Json::Str(text) => texts.push(text),
+            Value::Str(text) => texts.push(text),
             other => {
                 return Err(AiError::Type(format!(
                     "sequence item {index}: expected str instance, {} found",
@@ -858,7 +860,7 @@ mod tests {
         assert_eq!(codex_event(r#"{"type":"turn.completed"}"#).unwrap(), Some(CodexEvent::Done));
         assert_eq!(
             codex_event(r#"{"type":"item.completed","item":{"type":"agent_message","text":"hi"}}"#).unwrap(),
-            Some(CodexEvent::Message(Json::from("hi")))
+            Some(CodexEvent::Message(Value::from("hi")))
         );
         assert_eq!(codex_event(r#"{"type":"error","message":"Reconnecting... 2/5"}"#).unwrap(), None);
         assert_eq!(codex_event(r#"{"type":"turn.failed","error":{"message":"x"}}"#).unwrap_err().to_string(), "x");

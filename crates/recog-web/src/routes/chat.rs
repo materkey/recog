@@ -36,7 +36,7 @@ pub(super) fn chat(state: &AppState, req: &Req, clear: bool) -> Reply {
         return Ok(responses::json(&json::object([("success", Value::Bool(true))])));
     }
     let turns = meeting_chat::read_turns(&path).map_err(|_| responses::internal_error())?;
-    Ok(responses::json(&Value::Array(turns.iter().map(|t| json::to_core(&t.to_json())).collect())))
+    Ok(responses::json(&Value::Array(turns.iter().map(ChatTurn::to_json).collect())))
 }
 
 /// `_resolve_ai_context(meeting_id, storage, debug)`: the segments and the local
@@ -144,7 +144,7 @@ async fn chat_answer(
 /// The exchange appended to the dialog, or the 404 of a meeting deleted meanwhile.
 fn save_turn(path: &Path, turn: &ChatTurn) -> Reply {
     match meeting_chat::append_turn(path, turn) {
-        Ok(()) => Ok(responses::json(&json::to_core(&turn.to_json()))),
+        Ok(()) => Ok(responses::json(&turn.to_json())),
         Err(AiError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(not_found("Meeting not found")),
         Err(_) => Err(responses::internal_error()),
     }

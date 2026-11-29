@@ -81,6 +81,10 @@ impl Map {
         self.0.iter().map(|(_, v)| v)
     }
 
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        self.0.iter_mut().map(|(_, v)| v)
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.0.len()
@@ -110,6 +114,43 @@ impl Map {
     /// Remove the first entry, as `OrderedDict.popitem(last=False)`.
     pub fn pop_first(&mut self) -> Option<(String, Value)> {
         if self.0.is_empty() { None } else { Some(self.0.remove(0)) }
+    }
+}
+
+impl IntoIterator for Map {
+    type Item = (String, Value);
+    type IntoIter = std::vec::IntoIter<(String, Value)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Map {
+    type Item = (&'a String, &'a Value);
+    type IntoIter =
+        std::iter::Map<std::slice::Iter<'a, (String, Value)>, fn(&'a (String, Value)) -> (&'a String, &'a Value)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().map(|(k, v)| (k, v))
+    }
+}
+
+/// `d[key]`; `None` for a missing key, which the callers have checked for.
+impl std::ops::Index<&str> for Map {
+    type Output = Value;
+
+    fn index(&self, key: &str) -> &Value {
+        self.get(key).unwrap_or(&NULL)
+    }
+}
+
+/// `dict.update(pairs)`: a key already there keeps its place and takes the new value.
+impl Extend<(String, Value)> for Map {
+    fn extend<I: IntoIterator<Item = (String, Value)>>(&mut self, iter: I) {
+        for (k, v) in iter {
+            self.insert(k, v);
+        }
     }
 }
 
@@ -159,6 +200,28 @@ impl<T: Into<Value>> From<Option<T>> for Value {
     }
 }
 
+impl From<Vec<String>> for Value {
+    fn from(items: Vec<String>) -> Self {
+        Self::Array(items.into_iter().map(Self::Str).collect())
+    }
+}
+
+static NULL: Value = Value::Null;
+
+/// `value[key]` of an object; `None` for a missing key or a value that is no object.
+impl std::ops::Index<&str> for Value {
+    type Output = Value;
+
+    fn index(&self, key: &str) -> &Value {
+        self.get(key).unwrap_or(&NULL)
+    }
+}
+
+/// An object from its entries, in their order.
+pub fn object<K: Into<String>>(entries: impl IntoIterator<Item = (K, Value)>) -> Value {
+    Value::Object(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
+}
+
 impl Value {
     #[must_use]
     pub fn as_object(&self) -> Option<&Map> {
@@ -173,6 +236,30 @@ impl Value {
             Self::Object(m) => Some(m),
             _ => None,
         }
+    }
+
+    #[must_use]
+    pub fn as_array(&self) -> Option<&Vec<Value>> {
+        match self {
+            Self::Array(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The value as a Python `int`, which a `bool` is too.
+    #[must_use]
+    pub fn as_int(&self) -> Option<i128> {
+        match self {
+            Self::Int(n) => Some(*n),
+            Self::Bool(b) => Some(i128::from(*b)),
+            _ => None,
+        }
+    }
+
+    /// `d.get(key)` of an object; `None` for anything else.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.as_object().and_then(|m| m.get(key))
     }
 
     #[must_use]
@@ -961,9 +1048,45 @@ mod tests {
             (r#""1""#, "1", false),
             ("null", "null", true),
             (r#""a""#, r#""a""#, true),
+            (r#"{"a": 1, "b": 2}"#, r#"{"b": 2, "a": 1}"#, true),
+            ("[1, 2]", "[2, 1]", false),
+            ("null", "false", false),
+            ("0.0", "null", false),
+            ("[]", "{}", false),
+            ("1.5", "1", false),
         ] {
             assert_eq!(v(a).py_eq(&v(b)), equal, "{a} == {b}");
         }
+    }
+
+    #[test]
+    fn a_loaded_value_when_read_as_python_reads_it_then_items_ints_and_lists() {
+        // given
+        let value = loads(r#"{"a": [1, 2], "t": true, "n": 7, "x": 1.0, "s": "q"}"#).unwrap();
+        // when / then: d.get(key), d[key] (None for what is missing), int, list
+        assert_eq!(value.get("n"), Some(&Value::Int(7)));
+        assert_eq!(value.get("missing"), None);
+        assert_eq!(Value::from("text").get("n"), None);
+        assert_eq!(value["s"], Value::from("q"));
+        assert_eq!(value["missing"], Value::Null);
+        assert_eq!(value["a"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["s"].as_array(), None);
+        assert_eq!(value["t"].as_int(), Some(1));
+        assert_eq!(value["n"].as_int(), Some(7));
+        assert_eq!(value["x"].as_int(), None);
+    }
+
+    #[test]
+    fn values_when_built_then_strings_lists_and_objects_in_order() {
+        // given / when
+        let built = object([("b", Value::from(Some("x".to_owned()))), ("a", Value::from(None::<String>))]);
+        let mut map = Map::new();
+        map.insert("k", Value::Int(1));
+        map.extend([("j".to_owned(), Value::Int(2)), ("k".to_owned(), Value::Int(3))]);
+        // then: dict.update keeps a key's place and takes the new value
+        assert_eq!(dumps(&built, None), r#"{"b": "x", "a": null}"#);
+        assert_eq!(dumps(&Value::from(vec!["p".to_owned(), "q".to_owned()]), None), r#"["p", "q"]"#);
+        assert_eq!(dumps(&Value::Object(map), None), r#"{"k": 3, "j": 2}"#);
     }
 
     #[test]

@@ -7,9 +7,11 @@
 use std::path::Path;
 use std::time::Duration;
 
+use recog_core::pyjson;
+
 use crate::error::{AiError, Result};
 use crate::install;
-use crate::json::{self, Json};
+use crate::json::{self, Value};
 use crate::provider::{AiProvider, ProviderFactory, complete_in_order};
 use crate::pytext;
 use crate::settings::{AiSettingsStore, Fallback, ResolvedTask, Variables, render_prompt};
@@ -141,12 +143,12 @@ pub struct TitleUpdate {
 }
 
 impl TitleUpdate {
-    pub fn to_json(&self) -> Json {
+    pub fn to_json(&self) -> Value {
         json::object([
-            ("title", Json::from(self.title.as_str())),
-            ("title_source", Json::from(self.title_source.as_str())),
-            ("title_model", Json::from(self.title_model.as_str())),
-            ("title_settings_revision", Json::from(self.title_settings_revision.as_str())),
+            ("title", Value::from(self.title.as_str())),
+            ("title_source", Value::from(self.title_source.as_str())),
+            ("title_model", Value::from(self.title_model.as_str())),
+            ("title_settings_revision", Value::from(self.title_settings_revision.as_str())),
         ])
     }
 }
@@ -164,22 +166,22 @@ pub fn transcript_as_text(meeting_path: &Path) -> Result<String> {
         if line.is_empty() {
             continue;
         }
-        let Ok(segment) = Json::parse(line) else {
+        let Ok(segment) = pyjson::loads(line) else {
             continue;
         };
         if segment.as_object().is_none() {
             return Err(AiError::no_get(segment.type_name()));
         }
-        if segment.get("speaker_id").and_then(Json::as_str) == Some("__system__") {
+        if segment.get("speaker_id").and_then(Value::as_str) == Some("__system__") {
             continue;
         }
-        let field = |key: &str, default: &str| segment.get(key).map_or_else(|| default.to_owned(), Json::py_str);
+        let field = |key: &str, default: &str| segment.get(key).map_or_else(|| default.to_owned(), Value::py_str);
         lines.push(format!("[{}] {}: {}", field("ts_display", ""), field("speaker", "Unknown"), field("text", "")));
     }
     Ok(lines.join("\n"))
 }
 
-fn names(meta: &Json, local_only: bool) -> Result<Vec<String>> {
+fn names(meta: &Value, local_only: bool) -> Result<Vec<String>> {
     let Some(participants) = meta.get("participants") else {
         return Ok(Vec::new());
     };
@@ -189,12 +191,12 @@ fn names(meta: &Json, local_only: bool) -> Result<Vec<String>> {
         if info.as_object().is_none() {
             return Err(AiError::no_get(info.type_name()));
         }
-        if local_only && !info.get("is_local").is_some_and(Json::truthy) {
+        if local_only && !info.get("is_local").is_some_and(Value::truthy) {
             continue;
         }
         match info.get("name") {
             None => names.push(pid.clone()),
-            Some(Json::Str(name)) => names.push(name.clone()),
+            Some(Value::Str(name)) => names.push(name.clone()),
             Some(other) => return Err(AiError::Type(format!("expected str instance, {} found", other.type_name()))),
         }
     }
@@ -202,8 +204,8 @@ fn names(meta: &Json, local_only: bool) -> Result<Vec<String>> {
 }
 
 /// The meeting's `meta.json`, which must hold an object.
-fn read_meta(meeting_path: &Path) -> Result<Json> {
-    let meta = Json::parse(&pytext::read_text(&meeting_path.join("meta.json"))?)
+fn read_meta(meeting_path: &Path) -> Result<Value> {
+    let meta = pyjson::loads(&pytext::read_text(&meeting_path.join("meta.json"))?)
         .map_err(|error| AiError::Value(format!("Invalid meta.json: {error}")))?;
     if meta.as_object().is_none() {
         return Err(AiError::no_get(meta.type_name()));
@@ -213,10 +215,10 @@ fn read_meta(meeting_path: &Path) -> Result<Json> {
 
 /// The title prompt's variables from a meeting's metadata: the local participants, all
 /// participants and the current title.
-fn meeting_variables(meta: &Json) -> Result<Variables> {
+fn meeting_variables(meta: &Value) -> Result<Variables> {
     let title = match meta.get("title").filter(|title| title.truthy()) {
         None => String::new(),
-        Some(Json::Str(title)) => title.clone(),
+        Some(Value::Str(title)) => title.clone(),
         Some(other) => return Err(AiError::Type(format!("meeting title is a {}", other.type_name()))),
     };
     Ok([

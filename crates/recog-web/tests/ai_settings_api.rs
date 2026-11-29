@@ -8,9 +8,8 @@ use std::time::Duration;
 
 use recog_ai::AiError;
 use recog_ai::install::LegacyEnv;
-use recog_ai::json::Json;
 use recog_ai::settings::{AiSettingsStore, Fallback};
-use recog_core::pyjson::{Map, Value};
+use recog_core::pyjson::{self, Map, Value};
 use recog_web::ai_settings::{AiSettingsCoordinator, AiStore};
 use recog_web::bridge_subscriber::RawSender;
 use support::{App, fake_bridge, get, next, obj, recorder, text};
@@ -21,7 +20,7 @@ fn store(app: &App) -> AiSettingsStore {
 }
 
 fn revision(app: &App) -> String {
-    store(app).read().unwrap().get("revision").and_then(Json::as_str).unwrap().to_owned()
+    store(app).read().unwrap().get("revision").and_then(Value::as_str).unwrap().to_owned()
 }
 
 async fn connect(
@@ -186,7 +185,7 @@ async fn access_unasked_when_saved_then_422() {
 #[tokio::test]
 async fn stale_revision_when_access_saved_then_409() {
     let app = App::without_settings();
-    store(&app).write_models(&Json::parse(r#"{"claude": "human-edit"}"#).unwrap(), None).unwrap();
+    store(&app).write_models(&pyjson::loads(r#"{"claude": "human-edit"}"#).unwrap(), None).unwrap();
     let before = std::fs::read(&store(&app).path).unwrap();
 
     let (status, _) =
@@ -263,7 +262,7 @@ async fn connected_bridge_given_a_task_save_when_the_current_ack_arrives_then_ap
 #[tokio::test]
 async fn stale_browser_given_a_model_task_or_reset_when_written_then_409_and_the_settings_kept() {
     let app = App::without_settings();
-    let current = store(&app).write_models(&Json::parse(r#"{"claude": "human-edit"}"#).unwrap(), None).unwrap();
+    let current = store(&app).write_models(&pyjson::loads(r#"{"claude": "human-edit"}"#).unwrap(), None).unwrap();
     let before = std::fs::read(&store(&app).path).unwrap();
     let mut live = listening(&app);
 
@@ -284,11 +283,11 @@ async fn stale_browser_given_a_model_task_or_reset_when_written_then_409_and_the
 #[tokio::test]
 async fn task_override_given_a_reset_when_deleted_then_the_defaults_and_the_global_model_return() {
     let app = App::without_settings();
-    store(&app).write_models(&Json::parse(r#"{"claude": "global-model"}"#).unwrap(), None).unwrap();
+    store(&app).write_models(&pyjson::loads(r#"{"claude": "global-model"}"#).unwrap(), None).unwrap();
     let original = store(&app)
         .write_task(
             "copilot",
-            &Json::parse(r#"{"prompt": "Custom policy", "models": {"claude": "task-model"}}"#).unwrap(),
+            &pyjson::loads(r#"{"prompt": "Custom policy", "models": {"claude": "task-model"}}"#).unwrap(),
             None,
         )
         .unwrap();
@@ -321,7 +320,7 @@ async fn invalid_task_given_put_when_validated_then_422_and_no_mutation() {
         r#", "revision": null"#,
     ] {
         let app = App::without_settings();
-        store(&app).write_task("copilot", &Json::parse(r#"{"prompt": "Original"}"#).unwrap(), None).unwrap();
+        store(&app).write_task("copilot", &pyjson::loads(r#"{"prompt": "Original"}"#).unwrap(), None).unwrap();
         let before = std::fs::read(&store(&app).path).unwrap();
         let mut live = listening(&app);
         // A key given twice keeps the last value, as Python's dict does.

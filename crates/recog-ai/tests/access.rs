@@ -9,8 +9,9 @@ use std::time::Duration;
 use recog_ai::AiError;
 use recog_ai::access::Access;
 use recog_ai::install::LegacyEnv;
-use recog_ai::json::Json;
+use recog_ai::json::Value;
 use recog_ai::settings::{AiSettingsStore, Fallback};
+use recog_core::pyjson;
 
 fn store(data: &Path) -> AiSettingsStore {
     AiSettingsStore::new(data, None).with_legacy_env(LegacyEnv::default())
@@ -24,8 +25,8 @@ fn write_settings(data: &Path, text: &str) {
     std::fs::write(data.join("ai-settings.json"), text).unwrap();
 }
 
-fn saved(data: &Path) -> Json {
-    Json::parse(&std::fs::read_to_string(data.join("ai-settings.json")).unwrap()).unwrap()
+fn saved(data: &Path) -> Value {
+    pyjson::loads(&std::fs::read_to_string(data.join("ai-settings.json")).unwrap()).unwrap()
 }
 
 fn meeting(data: &Path, name: &str, meta: &str) {

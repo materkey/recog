@@ -10,8 +10,10 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use recog_core::pyjson;
+
 use crate::error::Result;
-use crate::json::{self, Json};
+use crate::json::{self, Value};
 use crate::pytext;
 
 pub const CHAT_FILE: &str = "chat.jsonl";
@@ -22,12 +24,12 @@ const FIELDS: [&str; 6] = ["asked_at", "question", "answer", "provider", "settin
 /// other fields keep whatever a line holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatTurn {
-    pub asked_at: Json,
+    pub asked_at: Value,
     pub question: String,
     pub answer: String,
-    pub provider: Json,
-    pub settings_revision: Json,
-    pub transcript_truncated: Json,
+    pub provider: Value,
+    pub settings_revision: Value,
+    pub transcript_truncated: Value,
 }
 
 impl ChatTurn {
@@ -40,21 +42,21 @@ impl ChatTurn {
         transcript_truncated: bool,
     ) -> ChatTurn {
         ChatTurn {
-            asked_at: Json::from(asked_at),
+            asked_at: Value::from(asked_at),
             question: question.to_owned(),
             answer: answer.to_owned(),
-            provider: Json::from(provider),
-            settings_revision: Json::from(settings_revision),
-            transcript_truncated: Json::Bool(transcript_truncated),
+            provider: Value::from(provider),
+            settings_revision: Value::from(settings_revision),
+            transcript_truncated: Value::Bool(transcript_truncated),
         }
     }
 
     /// `asdict(turn)`, in field order.
-    pub fn to_json(&self) -> Json {
+    pub fn to_json(&self) -> Value {
         json::object([
             ("asked_at", self.asked_at.clone()),
-            ("question", Json::from(self.question.as_str())),
-            ("answer", Json::from(self.answer.as_str())),
+            ("question", Value::from(self.question.as_str())),
+            ("answer", Value::from(self.answer.as_str())),
             ("provider", self.provider.clone()),
             ("settings_revision", self.settings_revision.clone()),
             ("transcript_truncated", self.transcript_truncated.clone()),
@@ -64,13 +66,13 @@ impl ChatTurn {
 
 /// `ChatTurn(**json.loads(line))` with text question and answer, else `None`.
 fn parse_turn(line: &str) -> Option<ChatTurn> {
-    let Ok(Json::Object(raw)) = Json::parse(line) else {
+    let Ok(Value::Object(raw)) = pyjson::loads(line) else {
         return None;
     };
-    if raw.len() != FIELDS.len() || !FIELDS.iter().all(|field| raw.contains_key(*field)) {
+    if raw.len() != FIELDS.len() || !FIELDS.iter().all(|field| raw.contains_key(field)) {
         return None;
     }
-    let (Json::Str(question), Json::Str(answer)) = (&raw["question"], &raw["answer"]) else {
+    let (Value::Str(question), Value::Str(answer)) = (&raw["question"], &raw["answer"]) else {
         return None;
     };
     Some(ChatTurn {
@@ -98,7 +100,7 @@ pub fn read_turns(meeting_path: &Path) -> Result<Vec<ChatTurn>> {
 /// Appends one exchange in one write. An `Io` error of kind `NotFound` means that the
 /// meeting has been deleted; its directory is not recreated.
 pub fn append_turn(meeting_path: &Path, turn: &ChatTurn) -> Result<()> {
-    let line = turn.to_json().dumps(None) + "\n";
+    let line = pyjson::dumps(&turn.to_json(), None) + "\n";
     let mut file = OpenOptions::new().append(true).create(true).mode(0o600).open(meeting_path.join(CHAT_FILE))?;
     file.write_all(line.as_bytes())?;
     Ok(())

@@ -4,8 +4,7 @@
 
 mod support;
 
-use recog_ai::json::Json;
-use recog_core::pyjson::Value;
+use recog_core::pyjson::{self, Value};
 use support::{Answer, App, get, text, write};
 
 const ANSWER: &str = "Пётр за синюю кнопку [11:30:14].";
@@ -240,7 +239,7 @@ async fn edited_prompt_and_model_when_asked_then_the_chat_uses_them() {
     store
         .write_task(
             "meeting_chat",
-            &Json::parse(r#"{"prompt": "Мой промпт\n{transcript}", "models": {"claude": "other"}}"#).unwrap(),
+            &pyjson::loads(r#"{"prompt": "Мой промпт\n{transcript}", "models": {"claude": "other"}}"#).unwrap(),
             None,
         )
         .unwrap();

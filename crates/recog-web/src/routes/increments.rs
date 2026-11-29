@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use recog_ai::increment::IncrementGenerator;
-use recog_ai::json::Json;
 use recog_ai::prompt_registry::{PromptConfig, PromptRegistry};
 use recog_ai::template::{Variables, variables};
 use recog_ai::title::{self, TitleUpdate};
@@ -27,8 +26,8 @@ fn generator(state: &AppState) -> IncrementGenerator {
         .with_legacy_env(state.config.legacy_env.clone())
 }
 
-fn increment_json((meta, content): (recog_ai::json::Json, Option<String>)) -> Value {
-    json::object([("meta", json::to_core(&meta)), ("content", json::opt_str(content.as_deref()))])
+fn increment_json((meta, content): (Value, Option<String>)) -> Value {
+    json::object([("meta", meta), ("content", json::opt_str(content.as_deref()))])
 }
 
 fn version_param(req: &Req, errors: &mut Vec<ErrorItem>) -> Option<i64> {
@@ -62,7 +61,7 @@ pub(super) fn increments(state: &AppState, route: Route, req: &Req) -> Reply {
         Route::ListIncrements => list_all(&generator, meeting_id),
         Route::ListPromptIncrements => {
             let metas = generator.list_increments(meeting_id, prompt_id).map_err(fail)?;
-            Ok(responses::json(&Value::Array(metas.iter().map(json::to_core).collect())))
+            Ok(responses::json(&Value::Array(metas)))
         }
         _ => one_version(&generator, meeting_id, prompt_id, version.unwrap_or(0)),
     }
@@ -73,7 +72,7 @@ fn list_all(generator: &IncrementGenerator, meeting_id: &str) -> Reply {
     let all = generator.list_all_increments(meeting_id).map_err(fail)?;
     let mut map = Map::new();
     for (prompt, metas) in all {
-        map.insert(prompt, Value::Array(metas.iter().map(json::to_core).collect()));
+        map.insert(prompt, Value::Array(metas));
     }
     Ok(responses::json(&Value::Object(map)))
 }
@@ -169,12 +168,12 @@ fn not_generated(
     participant_id: Option<&str>,
 ) -> Reply {
     let metas = generator.list_increments(meeting_id, prompt_id).map_err(fail)?;
-    let wanted = json::to_ai(&json::opt_str(participant_id));
-    let latest = metas.iter().rfind(|m| m.get("participant_id").cloned().unwrap_or(Json::Null) == wanted);
+    let wanted = json::opt_str(participant_id);
+    let latest = metas.iter().rfind(|m| m.get("participant_id").unwrap_or(&Value::Null).py_eq(&wanted));
     if let Some(latest) = latest
-        && latest.get("status").and_then(Json::as_str) == Some("failed")
+        && latest.get("status").and_then(Value::as_str) == Some("failed")
     {
-        let message = latest.get("error").map_or_else(|| "Generation failed".to_owned(), Json::py_str);
+        let message = latest.get("error").map_or_else(|| "Generation failed".to_owned(), Value::py_str);
         return Err(fail(message));
     }
     Ok(responses::json(&json::object([

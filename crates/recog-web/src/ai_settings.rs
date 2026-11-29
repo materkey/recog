@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use recog_ai::AiError;
 use recog_ai::access::Access;
-use recog_ai::json::Json;
 use recog_ai::settings::AiSettingsStore;
 use recog_core::protocol;
 use recog_core::pyjson::{Map, Value};
@@ -46,25 +45,23 @@ pub trait AiStore: Send + Sync + 'static {
 
 impl AiStore for AiSettingsStore {
     fn read(&self) -> Result<Value, AiError> {
-        Ok(json::to_core(&Json::Object(AiSettingsStore::read(self)?)))
+        Ok(Value::Object(AiSettingsStore::read(self)?))
     }
     fn view(&self) -> Result<Value, AiError> {
-        Ok(json::to_core(&AiSettingsStore::view(self)?.to_json()))
+        Ok(AiSettingsStore::view(self)?.to_json())
     }
     fn write_models(&self, models: &Value, expected_revision: Option<&str>) -> Result<Value, AiError> {
-        Ok(json::to_core(&AiSettingsStore::write_models(self, &json::to_ai(models), expected_revision)?.to_json()))
+        Ok(AiSettingsStore::write_models(self, models, expected_revision)?.to_json())
     }
     fn write_access(&self, access: &str, expected_revision: Option<&str>) -> Result<Value, AiError> {
         let access = Access::parse(access).ok_or_else(|| AiError::Value("Invalid AI access".into()))?;
-        Ok(json::to_core(&AiSettingsStore::write_access(self, access, expected_revision)?.to_json()))
+        Ok(AiSettingsStore::write_access(self, access, expected_revision)?.to_json())
     }
     fn write_task(&self, task_id: &str, values: &Value, expected_revision: Option<&str>) -> Result<Value, AiError> {
-        Ok(json::to_core(
-            &AiSettingsStore::write_task(self, task_id, &json::to_ai(values), expected_revision)?.to_json(),
-        ))
+        Ok(AiSettingsStore::write_task(self, task_id, values, expected_revision)?.to_json())
     }
     fn reset_task(&self, task_id: &str, expected_revision: Option<&str>) -> Result<Value, AiError> {
-        Ok(json::to_core(&AiSettingsStore::reset_task(self, task_id, expected_revision)?.to_json()))
+        Ok(AiSettingsStore::reset_task(self, task_id, expected_revision)?.to_json())
     }
 }
 

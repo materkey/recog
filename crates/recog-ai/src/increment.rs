@@ -18,11 +18,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use recog_core::meeting_storage::{self, UnnamedLocal};
-use recog_core::pyjson::Value as CoreValue;
+use recog_core::pyjson;
 
 use crate::error::{AiError, DISABLED, Result};
 use crate::install::{LegacyEnv, default_prompts_dir};
-use crate::json::{self, Json, Map};
+use crate::json::{self, Map, Value};
 use crate::prompt_registry::{PromptConfig, PromptRegistry};
 use crate::provider::{AiProvider, CliProviderFactory, ProviderFactory, complete_in_order};
 use crate::pytext;
@@ -38,19 +38,19 @@ pub type Callback = Arc<dyn Fn(&str, i64, &str) + Send + Sync>;
 
 /// `info.get(key, default)` of a name that Python then joins into text: a missing key
 /// gives the default, anything but a string is an error.
-fn field_or(info: &Json, key: &str, default: &str) -> Result<String> {
+fn field_or(info: &Value, key: &str, default: &str) -> Result<String> {
     match info.get(key) {
         None => Ok(default.to_owned()),
-        Some(Json::Str(text)) => Ok(text.clone()),
+        Some(Value::Str(text)) => Ok(text.clone()),
         Some(other) => Err(AiError::Type(format!("expected str instance, {} found", other.type_name()))),
     }
 }
 
 /// `meta.get(key) or default` of text that Python uses as a string.
-fn text_or(meta: &Json, key: &str, default: &str) -> Result<String> {
+fn text_or(meta: &Value, key: &str, default: &str) -> Result<String> {
     match meta.get(key).filter(|value| value.truthy()) {
         None => Ok(default.to_owned()),
-        Some(Json::Str(text)) => Ok(text.clone()),
+        Some(Value::Str(text)) => Ok(text.clone()),
         Some(other) => Err(AiError::Type(format!("'{}' object has no attribute 'replace'", other.type_name()))),
     }
 }
@@ -66,20 +66,20 @@ impl Drop for AbortOnDrop {
 }
 
 /// `seg.get(key) or ""` formatted in an f-string.
-fn field_or_empty(segment: &Json, key: &str) -> String {
-    segment.get(key).filter(|value| value.truthy()).map(Json::py_str).unwrap_or_default()
+fn field_or_empty(segment: &Value, key: &str) -> String {
+    segment.get(key).filter(|value| value.truthy()).map(Value::py_str).unwrap_or_default()
 }
 
-fn object(value: &Json) -> Result<&Map> {
+fn object(value: &Value) -> Result<&Map> {
     value.as_object().ok_or_else(|| AiError::no_get(value.type_name()))
 }
 
 /// `_segments_to_transcript`: `[ts] Speaker: text` lines, events and empty texts left out.
-pub fn segments_to_transcript(segments: &[Json]) -> Result<String> {
+pub fn segments_to_transcript(segments: &[Value]) -> Result<String> {
     let mut lines = Vec::new();
     for segment in segments {
         object(segment)?;
-        if segment.get("event_type").is_some_and(Json::truthy) {
+        if segment.get("event_type").is_some_and(Value::truthy) {
             continue;
         }
         let text = field_or_empty(segment, "text");
@@ -97,20 +97,19 @@ pub fn segments_to_transcript(segments: &[Json]) -> Result<String> {
 
 /// Names of the local participants (`is_local` true), an unnamed one by its id
 /// (`recog_core::meeting_storage::local_participant_names`, which reads core's JSON).
-fn local_participant_names(meta: &Json) -> Result<Vec<String>> {
-    let meta = recog_core::pyjson::loads(&meta.dumps(None)).map_err(|error| AiError::Value(error.0))?;
-    meeting_storage::local_participant_names(&meta, UnnamedLocal::ParticipantId)
+fn local_participant_names(meta: &Value) -> Result<Vec<String>> {
+    meeting_storage::local_participant_names(meta, UnnamedLocal::ParticipantId)
         .map_err(|error| AiError::Type(error.to_string()))?
         .into_iter()
         .map(|name| match name {
-            CoreValue::Str(text) => Ok(text),
+            Value::Str(text) => Ok(text),
             other => Err(AiError::Type(format!("expected str instance, {} found", other.type_name()))),
         })
         .collect()
 }
 
 /// `meta.get("participants", {})` as an object.
-fn participants(meta: &Json) -> Result<Option<&Map>> {
+fn participants(meta: &Value) -> Result<Option<&Map>> {
     match object(meta)?.get("participants") {
         None => Ok(None),
         Some(value) => object(value).map(Some),
@@ -123,25 +122,25 @@ fn version_from_filename(name: &str) -> Option<i64> {
 }
 
 /// `json.dumps(data, ensure_ascii=False, indent=2) + "\n"`.
-fn save_json(path: &Path, data: &Json) -> std::io::Result<()> {
-    std::fs::write(path, data.dumps(Some(2)) + "\n")
+fn save_json(path: &Path, data: &Value) -> std::io::Result<()> {
+    std::fs::write(path, pyjson::dumps(data, Some(2)) + "\n")
 }
 
-fn read_json(path: &Path) -> std::result::Result<Json, ReadError> {
+fn read_json(path: &Path) -> std::result::Result<Value, ReadError> {
     let text = std::fs::read(path).map_err(ReadError::Io)?;
     let text = String::from_utf8(text).map_err(|error| ReadError::Decode(error.to_string()))?;
-    Json::parse(&pytext::universal_newlines(&text)).map_err(|_| ReadError::Json)
+    pyjson::loads(&pytext::universal_newlines(&text)).map_err(|_| ReadError::Value)
 }
 
 /// Why a metadata file could not be read: Python retries `JSONDecodeError` and
 /// `OSError`, and lets a `UnicodeDecodeError` through.
 enum ReadError {
     Io(std::io::Error),
-    Json,
+    Value,
     Decode(String),
 }
 
-fn segment_id(segment: &Json) -> Result<i128> {
+fn segment_id(segment: &Value) -> Result<i128> {
     match segment.get("id") {
         None => Ok(0),
         Some(value) => value.as_int().ok_or_else(|| AiError::Type(format!("segment id is a {}", value.type_name()))),
@@ -177,7 +176,7 @@ fn lock_for(meeting_id: &str, prompt_id: &str) -> Arc<tokio::sync::Mutex<()>> {
 /// A claimed version: `(version, delta segments, first id, last id)`.
 struct Claim {
     version: i64,
-    delta: Vec<Json>,
+    delta: Vec<Value>,
     start: i128,
     end: i128,
 }
@@ -185,7 +184,7 @@ struct Claim {
 /// What the version files tell `_next_version`: the highest version, and the last
 /// segment covered for the wanted participant.
 struct SeenVersions {
-    wanted: Json,
+    wanted: Value,
     max_version: i64,
     last_segment: Option<i128>,
 }
@@ -196,7 +195,7 @@ impl SeenVersions {
         match read_recovering_stale(path, now) {
             Ok((meta, status)) => self.account(&meta, status),
             Err(ReadError::Decode(message)) => Err(AiError::Value(message)),
-            Err(ReadError::Io(_) | ReadError::Json) => self.account_retry(path),
+            Err(ReadError::Io(_) | ReadError::Value) => self.account_retry(path),
         }
     }
 
@@ -219,14 +218,14 @@ impl SeenVersions {
     }
 
     /// Versions are counted past failed ones. `status` replaces the file's when given.
-    fn account(&mut self, meta: &Json, status: Option<String>) -> Result<()> {
+    fn account(&mut self, meta: &Value, status: Option<String>) -> Result<()> {
         object(meta)?;
         self.max_version = self.max_version.max(meta_version(meta)? as i64);
-        let status = status.or_else(|| meta.get("status").and_then(Json::as_str).map(str::to_owned));
-        let participant = meta.get("participant_id").cloned().unwrap_or(Json::Null);
+        let status = status.or_else(|| meta.get("status").and_then(Value::as_str).map(str::to_owned));
+        let participant = meta.get("participant_id").cloned().unwrap_or(Value::Null);
         // Completed results are final; in-progress ranges stop two processes from
         // summarizing the same delta. Failed versions free their segments.
-        if participant == self.wanted
+        if participant.py_eq(&self.wanted)
             && matches!(status.as_deref(), Some("completed" | "generating"))
             && let Some(end) = range_end(meta)
             && self.last_segment.is_none_or(|last| end > last)
@@ -240,29 +239,29 @@ impl SeenVersions {
 /// A metadata file, with a stale `generating` placeholder marked failed on disk; the
 /// status is `Some("failed")` when it was. A failed save is an OSError inside Python's
 /// try: the retry path.
-fn read_recovering_stale(path: &Path, now: i64) -> std::result::Result<(Json, Option<String>), ReadError> {
+fn read_recovering_stale(path: &Path, now: i64) -> std::result::Result<(Value, Option<String>), ReadError> {
     let mut meta = read_json(path)?;
     if !is_stale_placeholder(&meta, now) {
         return Ok((meta, None));
     }
     let map = meta.as_object_mut().expect("object with a status");
-    map.insert("status".into(), Json::from("failed"));
-    map.insert("error".into(), Json::from("stale generating placeholder (process crash recovery)"));
+    map.insert("status", Value::from("failed"));
+    map.insert("error", Value::from("stale generating placeholder (process crash recovery)"));
     save_json(path, &meta).map_err(ReadError::Io)?;
     Ok((meta, Some("failed".to_owned())))
 }
 
 /// A `generating` placeholder whose time stamp is older than the stale timeout.
-fn is_stale_placeholder(meta: &Json, now: i64) -> bool {
-    if meta.get("status").and_then(Json::as_str) != Some("generating") {
+fn is_stale_placeholder(meta: &Value, now: i64) -> bool {
+    if meta.get("status").and_then(Value::as_str) != Some("generating") {
         return false;
     }
-    let started = meta.get("generated_at").and_then(Json::as_str).and_then(timestamp::parse_aware_isoformat);
+    let started = meta.get("generated_at").and_then(Value::as_str).and_then(timestamp::parse_aware_isoformat);
     started.is_some_and(|started| (now - started) as f64 / 1e6 > STALE_GENERATING_TIMEOUT_SECONDS as f64)
 }
 
 /// `meta.get("version", 0)`, which must be an int.
-fn meta_version(meta: &Json) -> Result<i128> {
+fn meta_version(meta: &Value) -> Result<i128> {
     match meta.get("version") {
         None => Ok(0),
         Some(value) => value.as_int().ok_or_else(|| AiError::Type(format!("version is a {}", value.type_name()))),
@@ -270,15 +269,15 @@ fn meta_version(meta: &Json) -> Result<i128> {
 }
 
 /// The last segment of a `[start, end]` range of integers.
-fn range_end(meta: &Json) -> Option<i128> {
+fn range_end(meta: &Value) -> Option<i128> {
     match meta.get("segment_range") {
-        Some(Json::Array(range)) if range.len() == 2 => range[1].as_int(),
+        Some(Value::Array(range)) if range.len() == 2 => range[1].as_int(),
         _ => None,
     }
 }
 
 /// The segments after `last`, every segment without it.
-fn delta_after(segments: &[Json], last: Option<i128>) -> Result<Vec<Json>> {
+fn delta_after(segments: &[Value], last: Option<i128>) -> Result<Vec<Value>> {
     let Some(last) = last else {
         return Ok(segments.to_vec());
     };
@@ -292,16 +291,16 @@ fn delta_after(segments: &[Json], last: Option<i128>) -> Result<Vec<Json>> {
 }
 
 /// The first and the last segment id of a nonempty delta.
-fn id_span(delta: &[Json]) -> Result<(i128, i128)> {
+fn id_span(delta: &[Value]) -> Result<(i128, i128)> {
     let ids = delta.iter().map(segment_id).collect::<Result<Vec<_>>>()?;
     Ok((*ids.iter().min().expect("nonempty"), *ids.iter().max().expect("nonempty")))
 }
 
 /// Writes `data` to a new file at `path`; `false` when the file exists already.
-fn create_new_json(path: &Path, data: &Json) -> Result<bool> {
+fn create_new_json(path: &Path, data: &Value) -> Result<bool> {
     match OpenOptions::new().write(true).create_new(true).mode(0o644).open(path) {
         Ok(mut file) => {
-            file.write_all((data.dumps(Some(2)) + "\n").as_bytes())?;
+            file.write_all((pyjson::dumps(data, Some(2)) + "\n").as_bytes())?;
             Ok(true)
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -310,16 +309,16 @@ fn create_new_json(path: &Path, data: &Json) -> Result<bool> {
 }
 
 /// `meta.json` of a meeting, an error when it cannot be read.
-fn read_meeting_meta(path: &Path) -> Result<Json> {
+fn read_meeting_meta(path: &Path) -> Result<Value> {
     read_json(path).map_err(|error| match error {
         ReadError::Io(error) => AiError::Io(error),
-        ReadError::Json => AiError::Value("Invalid JSON in meta.json".to_owned()),
+        ReadError::Value => AiError::Value("Invalid JSON in meta.json".to_owned()),
         ReadError::Decode(message) => AiError::Value(message),
     })
 }
 
 /// The non-empty lines of `transcript.jsonl`; `None` without the file or a segment.
-fn read_segments(meeting_path: &Path) -> Result<Option<Vec<Json>>> {
+fn read_segments(meeting_path: &Path) -> Result<Option<Vec<Value>>> {
     let transcript_path = meeting_path.join("transcript.jsonl");
     if !transcript_path.exists() {
         return Ok(None);
@@ -330,7 +329,7 @@ fn read_segments(meeting_path: &Path) -> Result<Option<Vec<Json>>> {
         if pytext::strip(line).is_empty() {
             continue;
         }
-        let segment = Json::parse(line).map_err(|error| {
+        let segment = pyjson::loads(line).map_err(|error| {
             AiError::Value(format!("Malformed JSONL in transcript.jsonl line {}: {error}", index + 1))
         })?;
         segments.push(segment);
@@ -340,7 +339,7 @@ fn read_segments(meeting_path: &Path) -> Result<Option<Vec<Json>>> {
 
 /// The name an increment is generated for: the local participants (`User` without
 /// one), or the given participant's name, its id when it has none.
-fn user_name(meta: &Json, participant_id: Option<&str>) -> Result<String> {
+fn user_name(meta: &Value, participant_id: Option<&str>) -> Result<String> {
     let Some(pid) = participant_id else {
         let names = local_participant_names(meta)?;
         return Ok(if names.is_empty() { "User".to_owned() } else { names.join(", ") });
@@ -354,7 +353,7 @@ fn user_name(meta: &Json, participant_id: Option<&str>) -> Result<String> {
 }
 
 /// The names of every participant, by id when one has none.
-fn participant_names(meta: &Json) -> Result<Vec<String>> {
+fn participant_names(meta: &Value) -> Result<Vec<String>> {
     let mut names = Vec::new();
     if let Some(map) = participants(meta)? {
         for (pid, info) in map {
@@ -370,7 +369,11 @@ fn participant_names(meta: &Json) -> Result<Vec<String>> {
 /// only an explicit override replaces its text.
 fn prompt_template<'a>(snapshot: &'a Map, task_id: &str, prompt: &'a PromptConfig) -> &'a str {
     let saved_prompt = |id: &str| {
-        snapshot.get("tasks").and_then(|tasks| tasks.get(id)).and_then(|task| task.get("prompt")).and_then(Json::as_str)
+        snapshot
+            .get("tasks")
+            .and_then(|tasks| tasks.get(id))
+            .and_then(|task| task.get("prompt"))
+            .and_then(Value::as_str)
     };
     let template = saved_prompt(task_id).unwrap_or(&prompt.template);
     if prompt.id == "my-increment" {
@@ -389,24 +392,24 @@ struct Rendered {
 /// Which provider, model, effort and settings revision produce a version.
 fn generation_meta(provider: &dyn AiProvider, settings: &ResolvedTask) -> Map {
     let mut generation = Map::new();
-    generation.insert("provider".into(), Json::from(provider.key()));
-    generation.insert("model".into(), Json::from(provider.model()));
-    generation.insert("reasoning_effort".into(), provider.reasoning_effort().map_or(Json::Null, Json::from));
-    generation.insert("settings_revision".into(), Json::from(settings.revision.as_str()));
+    generation.insert("provider", Value::from(provider.key()));
+    generation.insert("model", Value::from(provider.model()));
+    generation.insert("reasoning_effort", provider.reasoning_effort().map_or(Value::Null, Value::from));
+    generation.insert("settings_revision", Value::from(settings.revision.as_str()));
     generation
 }
 
 /// The metadata of a completed version.
-fn completed_meta(base: &Map, generation: Map, claim: &Claim, duration: Duration) -> Json {
+fn completed_meta(base: &Map, generation: Map, claim: &Claim, duration: Duration) -> Value {
     let mut completed = base.clone();
     completed.extend(generation);
-    completed.insert("segment_range".into(), Json::Array(vec![Json::Int(claim.start), Json::Int(claim.end)]));
-    completed.insert("segment_count".into(), Json::from(claim.delta.len() as i64));
-    completed.insert("generated_at".into(), Json::from(timestamp::utc_now_isoformat()));
-    completed.insert("status".into(), Json::from("completed"));
-    completed.insert("duration_seconds".into(), Json::Float(round_tenths(duration)));
-    completed.insert("error".into(), Json::Null);
-    Json::Object(completed)
+    completed.insert("segment_range", Value::Array(vec![Value::Int(claim.start), Value::Int(claim.end)]));
+    completed.insert("segment_count", Value::from(claim.delta.len() as i64));
+    completed.insert("generated_at", Value::from(timestamp::utc_now_isoformat()));
+    completed.insert("status", Value::from("completed"));
+    completed.insert("duration_seconds", Value::Float(round_tenths(duration)));
+    completed.insert("error", Value::Null);
+    Value::Object(completed)
 }
 
 /// Writes the failed metadata if a generation is dropped (cancelled) before it ends, so
@@ -434,14 +437,14 @@ impl Drop for CancelGuard {
 
 impl CancelGuard {
     /// The failed metadata of the version: its provenance, the time and the error.
-    fn failed_meta(&self, error: &str) -> Json {
+    fn failed_meta(&self, error: &str) -> Value {
         let mut meta = self.generation.clone();
         meta.extend(self.base.clone());
-        meta.insert("generated_at".into(), Json::from(timestamp::utc_now_isoformat()));
-        meta.insert("status".into(), Json::from("failed"));
-        meta.insert("duration_seconds".into(), Json::Float(round_tenths(self.started.elapsed())));
-        meta.insert("error".into(), Json::from(error));
-        Json::Object(meta)
+        meta.insert("generated_at", Value::from(timestamp::utc_now_isoformat()));
+        meta.insert("status", Value::from("failed"));
+        meta.insert("duration_seconds", Value::Float(round_tenths(self.started.elapsed())));
+        meta.insert("error", Value::from(error));
+        Value::Object(meta)
     }
 }
 
@@ -547,8 +550,11 @@ impl IncrementGenerator {
         if !dir.exists() {
             return Ok((1, None));
         }
-        let mut seen =
-            SeenVersions { wanted: participant_id.map_or(Json::Null, Json::from), max_version: 0, last_segment: None };
+        let mut seen = SeenVersions {
+            wanted: participant_id.map_or(Value::Null, Value::from),
+            max_version: 0,
+            last_segment: None,
+        };
         let now = timestamp::now_micros();
         for path in meta_files(&dir) {
             seen.account_file(&path, now)?;
@@ -562,7 +568,7 @@ impl IncrementGenerator {
         &self,
         meeting_id: &str,
         prompt_id: &str,
-        segments: &[Json],
+        segments: &[Value],
         participant_id: Option<&str>,
         participant_name: &str,
         force: bool,
@@ -577,13 +583,13 @@ impl IncrementGenerator {
             }
             let (start, end) = id_span(&delta)?;
             let placeholder = json::object([
-                ("version", Json::from(version)),
-                ("prompt_id", Json::from(prompt_id)),
-                ("participant_id", participant_id.map_or(Json::Null, Json::from)),
-                ("participant_name", Json::from(participant_name)),
-                ("status", Json::from("generating")),
-                ("generated_at", Json::from(timestamp::utc_now_isoformat())),
-                ("segment_range", Json::Array(vec![Json::Int(start), Json::Int(end)])),
+                ("version", Value::from(version)),
+                ("prompt_id", Value::from(prompt_id)),
+                ("participant_id", participant_id.map_or(Value::Null, Value::from)),
+                ("participant_name", Value::from(participant_name)),
+                ("status", Value::from("generating")),
+                ("generated_at", Value::from(timestamp::utc_now_isoformat())),
+                ("segment_range", Value::Array(vec![Value::Int(start), Value::Int(end)])),
             ]);
             if create_new_json(&dir.join(format!("v{version}_meta.json")), &placeholder)? {
                 return Ok(Some(Claim { version, delta, start, end }));
@@ -596,7 +602,7 @@ impl IncrementGenerator {
     fn remove_generating_meta(dir: &Path, version: i64) {
         let path = dir.join(format!("v{version}_meta.json"));
         if let Ok(meta) = read_json(&path)
-            && meta.get("status").and_then(Json::as_str) == Some("generating")
+            && meta.get("status").and_then(Value::as_str) == Some("generating")
         {
             let _ = std::fs::remove_file(path);
         }
@@ -626,7 +632,7 @@ impl IncrementGenerator {
     }
 
     fn frontmatter(
-        meta: &Json,
+        meta: &Value,
         meeting_id: &str,
         version: i64,
         start: i128,
@@ -636,7 +642,7 @@ impl IncrementGenerator {
         let title = text_or(meta, "title", "Untitled meeting")?;
         let created = match meta.get("created_at") {
             None => String::new(),
-            Some(Json::Str(text)) => text.clone(),
+            Some(Value::Str(text)) => text.clone(),
             Some(other) => return Err(AiError::Type(format!("'{}' object is not subscriptable", other.type_name()))),
         };
         let date = pytext::prefix_chars(&created, 10);
@@ -691,7 +697,7 @@ impl IncrementGenerator {
         &self,
         meeting_id: &str,
         prompt: &PromptConfig,
-        meta: &Json,
+        meta: &Value,
         user_name: &str,
         participant_id: Option<&str>,
         claim: Claim,
@@ -701,13 +707,13 @@ impl IncrementGenerator {
         let dir = self.increments_dir(meeting_id, prompt_id);
         let meta_file = dir.join(format!("v{version}_meta.json"));
         let base = json::object([
-            ("version", Json::from(version)),
-            ("prompt_id", Json::from(prompt_id)),
-            ("prompt_name", Json::from(prompt.name.as_str())),
-            ("participant_id", participant_id.map_or(Json::Null, Json::from)),
-            ("participant_name", Json::from(user_name)),
+            ("version", Value::from(version)),
+            ("prompt_id", Value::from(prompt_id)),
+            ("prompt_name", Value::from(prompt.name.as_str())),
+            ("participant_id", participant_id.map_or(Value::Null, Value::from)),
+            ("participant_name", Value::from(user_name)),
         ]);
-        let Json::Object(base) = base else { unreachable!() };
+        let Value::Object(base) = base else { unreachable!() };
         let mut cancel =
             CancelGuard { path: meta_file.clone(), base, generation: Map::new(), started: Instant::now(), armed: true };
 
@@ -736,7 +742,7 @@ impl IncrementGenerator {
         &self,
         meeting_id: &str,
         prompt: &PromptConfig,
-        meta: &Json,
+        meta: &Value,
         user_name: &str,
         claim: &Claim,
         cancel: &mut CancelGuard,
@@ -777,7 +783,7 @@ impl IncrementGenerator {
     /// `vN.md`: the frontmatter and the answer.
     fn write_markdown(
         dir: &Path,
-        meta: &Json,
+        meta: &Value,
         meeting_id: &str,
         claim: &Claim,
         participants: &[String],
@@ -790,7 +796,7 @@ impl IncrementGenerator {
 
     /// The prompt of an increment: the scenario's settings from one snapshot, the saved
     /// template and the meeting's variables.
-    fn render(&self, prompt: &PromptConfig, meta: &Json, user_name: &str, transcript: String) -> Result<Rendered> {
+    fn render(&self, prompt: &PromptConfig, meta: &Value, user_name: &str, transcript: String) -> Result<Rendered> {
         let participants = participant_names(meta)?;
         let store = self.store();
         let snapshot = store.read()?;
@@ -828,7 +834,7 @@ impl IncrementGenerator {
             return Ok(());
         }
         let meta = read_meeting_meta(&meta_path)?;
-        let title = object(&meta)?.get("title").filter(|title| title.truthy()).map(Json::py_str).unwrap_or_default();
+        let title = object(&meta)?.get("title").filter(|title| title.truthy()).map(Value::py_str).unwrap_or_default();
         let prompts = registry.matching(&title);
         if prompts.is_empty() {
             eprintln!("[increment] no matching prompts found");
@@ -845,7 +851,7 @@ impl IncrementGenerator {
     }
 
     /// `{prompt_id: [metas]}` of every prompt with increments, by prompt ID.
-    pub fn list_all_increments(&self, meeting_id: &str) -> Result<Vec<(String, Vec<Json>)>> {
+    pub fn list_all_increments(&self, meeting_id: &str) -> Result<Vec<(String, Vec<Value>)>> {
         let meeting_path = self.meetings_base.join(meeting_id);
         self.migrate_flat_increments(&meeting_path, "my-increment")?;
         let base = meeting_path.join("increments");
@@ -870,14 +876,14 @@ impl IncrementGenerator {
     }
 
     /// The readable metadata of a prompt's versions, by version.
-    pub fn list_increments(&self, meeting_id: &str, prompt_id: &str) -> Result<Vec<Json>> {
+    pub fn list_increments(&self, meeting_id: &str, prompt_id: &str) -> Result<Vec<Value>> {
         let dir = self.increments_dir(meeting_id, prompt_id);
         let mut metas = Vec::new();
         for path in meta_files(&dir) {
             match read_json(&path) {
                 Ok(meta) => metas.push(meta),
                 Err(ReadError::Decode(message)) => return Err(AiError::Value(message)),
-                Err(ReadError::Io(_) | ReadError::Json) => {}
+                Err(ReadError::Io(_) | ReadError::Value) => {}
             }
         }
         for meta in &metas {
@@ -894,7 +900,7 @@ impl IncrementGenerator {
         meeting_id: &str,
         prompt_id: &str,
         version: i64,
-    ) -> Result<Option<(Json, Option<String>)>> {
+    ) -> Result<Option<(Value, Option<String>)>> {
         let dir = self.increments_dir(meeting_id, prompt_id);
         let meta_path = dir.join(format!("v{version}_meta.json"));
         if !meta_path.exists() {
@@ -903,7 +909,7 @@ impl IncrementGenerator {
         let meta = match read_json(&meta_path) {
             Ok(meta) => meta,
             Err(ReadError::Decode(message)) => return Err(AiError::Value(message)),
-            Err(ReadError::Io(_) | ReadError::Json) => return Ok(None),
+            Err(ReadError::Io(_) | ReadError::Value) => return Ok(None),
         };
         let md_path = dir.join(format!("v{version}.md"));
         let content = if md_path.exists() { Some(pytext::read_text(&md_path)?) } else { None };
@@ -916,10 +922,10 @@ async fn heartbeat(path: PathBuf, interval: Duration) {
     loop {
         tokio::time::sleep(interval).await;
         if let Ok(mut meta) = read_json(&path)
-            && meta.get("status").and_then(Json::as_str) == Some("generating")
+            && meta.get("status").and_then(Value::as_str) == Some("generating")
             && let Some(map) = meta.as_object_mut()
         {
-            map.insert("generated_at".into(), Json::from(timestamp::utc_now_isoformat()));
+            map.insert("generated_at", Value::from(timestamp::utc_now_isoformat()));
             let _ = save_json(&path, &meta);
         }
     }

@@ -1,5 +1,4 @@
-//! The three ways the Python server writes JSON, and the bridge between the two JSON
-//! types of the crates below.
+//! The three ways the Python server writes JSON.
 //!
 //! - HTTP bodies are Starlette's `JSONResponse.render`: `ensure_ascii=False`,
 //!   `separators=(",", ":")`, `allow_nan=False` ([`response`]).
@@ -7,12 +6,8 @@
 //!   non-ASCII character (`ensure_ascii=True`) and keep the default separators
 //!   ([`ascii`]).
 //! - Frames built with `json.dumps(..., ensure_ascii=False)` ([`unicode`]).
-//!
-//! `recog-core` and `recog-ai` each keep their own ordered JSON value; values cross
-//! between them through their Python-compatible text form ([`to_core`], [`to_ai`]).
 
-use recog_ai::json::Json;
-use recog_core::pyjson::{self, Map, Style, Value};
+use recog_core::pyjson::{self, Style, Value};
 
 /// `json.dumps(value, ensure_ascii=False)`.
 #[must_use]
@@ -33,26 +28,7 @@ pub fn response(value: &Value) -> Option<String> {
     pyjson::response(value)
 }
 
-/// A `recog-ai` value as a `recog-core` one.
-#[must_use]
-pub fn to_core(value: &Json) -> Value {
-    pyjson::loads(&value.dumps(None)).unwrap_or(Value::Null)
-}
-
-/// A `recog-core` value as a `recog-ai` one.
-#[must_use]
-pub fn to_ai(value: &Value) -> Json {
-    Json::parse(&pyjson::dumps(value, None)).unwrap_or(Json::Null)
-}
-
-/// An object from key/value pairs, in their order.
-pub fn object<K: Into<String>>(entries: impl IntoIterator<Item = (K, Value)>) -> Value {
-    let mut map = Map::new();
-    for (k, v) in entries {
-        map.insert(k, v);
-    }
-    Value::Object(map)
-}
+pub use recog_core::pyjson::object;
 
 /// `Optional[str]` as JSON.
 #[must_use]

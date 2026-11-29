@@ -9,9 +9,10 @@ use common::FakeFactory;
 use recog_ai::AiError;
 use recog_ai::increment::IncrementGenerator;
 use recog_ai::install::LegacyEnv;
-use recog_ai::json::Json;
+use recog_ai::json::Value;
 use recog_ai::prompt_registry::PromptConfig;
 use recog_ai::settings::AiSettingsStore;
+use recog_core::pyjson;
 
 fn default_prompt() -> PromptConfig {
     PromptConfig {
@@ -22,18 +23,18 @@ fn default_prompt() -> PromptConfig {
     }
 }
 
-fn default_segments() -> Vec<Json> {
+fn default_segments() -> Vec<Value> {
     [
         r#"{"id": 1, "ts_display": "14:30:01", "speaker": "Вася", "text": "Привет"}"#,
         r#"{"id": 2, "ts_display": "14:30:05", "speaker": "Петя", "text": "Привет всем"}"#,
         r#"{"id": 3, "ts_display": "14:30:10", "speaker": "Вася", "text": "Начинаем"}"#,
     ]
     .iter()
-    .map(|line| Json::parse(line).unwrap())
+    .map(|line| pyjson::loads(line).unwrap())
     .collect()
 }
 
-fn make_meeting(base: &Path, meeting_id: &str, segments: Option<Vec<Json>>) -> PathBuf {
+fn make_meeting(base: &Path, meeting_id: &str, segments: Option<Vec<Value>>) -> PathBuf {
     let dir = base.join(meeting_id);
     std::fs::create_dir_all(&dir).unwrap();
     let meta = format!(
@@ -42,15 +43,15 @@ fn make_meeting(base: &Path, meeting_id: &str, segments: Option<Vec<Json>>) -> P
     );
     std::fs::write(dir.join("meta.json"), meta).unwrap();
     let lines: Vec<String> =
-        segments.unwrap_or_else(default_segments).iter().map(|segment| segment.dumps(None)).collect();
+        segments.unwrap_or_else(default_segments).iter().map(|segment| pyjson::dumps(segment, None)).collect();
     std::fs::write(dir.join("transcript.jsonl"), lines.join("\n") + "\n").unwrap();
     dir
 }
 
-fn numbered(count: i64) -> Vec<Json> {
+fn numbered(count: i64) -> Vec<Value> {
     (1..=count)
         .map(|id| {
-            Json::parse(&format!(
+            pyjson::loads(&format!(
                 r#"{{"id": {id}, "ts_display": "14:30:{id:02}", "speaker": "Вася", "text": "Seg {id}"}}"#
             ))
             .unwrap()
@@ -75,8 +76,8 @@ fn generator(base: &Path, prompts: Option<PathBuf>, factory: &Arc<FakeFactory>) 
     IncrementGenerator::new(base, Some(prompts)).with_factory(factory.clone()).with_legacy_env(LegacyEnv::default())
 }
 
-fn read_json(path: &Path) -> Json {
-    Json::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+fn read_json(path: &Path) -> Value {
+    pyjson::loads(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 const MEETING: &str = "2026-03-21_test";
@@ -102,16 +103,16 @@ async fn meeting_without_increments_when_generated_then_v1_files_in_prompt_direc
     }
     assert!(md.contains("segment_range: [1, 3]") && md.contains("## Задачи") && md.contains("Сделать ревью"));
     let meta = read_json(&inc.join("v1_meta.json"));
-    assert_eq!(meta["version"], Json::Int(1));
-    assert_eq!(meta["status"], Json::from("completed"));
-    assert_eq!(meta["segment_range"], Json::parse("[1, 3]").unwrap());
-    assert_eq!(meta["segment_count"], Json::Int(3));
-    assert_eq!(meta["error"], Json::Null);
-    assert_eq!(meta["provider"], Json::from("codex"));
-    assert_eq!(meta["prompt_id"], Json::from("my-increment"));
-    assert_eq!(meta["prompt_name"], Json::from("My increment"));
-    assert_eq!(meta["participant_id"], Json::Null);
-    assert_eq!(meta["participant_name"], Json::from("Вася"));
+    assert_eq!(meta["version"], Value::Int(1));
+    assert_eq!(meta["status"], Value::from("completed"));
+    assert_eq!(meta["segment_range"], pyjson::loads("[1, 3]").unwrap());
+    assert_eq!(meta["segment_count"], Value::Int(3));
+    assert_eq!(meta["error"], Value::Null);
+    assert_eq!(meta["provider"], Value::from("codex"));
+    assert_eq!(meta["prompt_id"], Value::from("my-increment"));
+    assert_eq!(meta["prompt_name"], Value::from("My increment"));
+    assert_eq!(meta["participant_id"], Value::Null);
+    assert_eq!(meta["participant_name"], Value::from("Вася"));
     let prompt = &factory.prompts()[0];
     assert!(prompt.contains("Привет") && prompt.contains("Начинаем"));
 }
@@ -134,7 +135,7 @@ async fn local_participants_one_without_a_name_when_generated_then_the_unnamed_i
     // then
     assert_eq!(version.unwrap(), Some(1));
     let meta = read_json(&meeting.join("increments/my-increment/v1_meta.json"));
-    assert_eq!(meta["participant_name"], Json::from("Вася, mic"));
+    assert_eq!(meta["participant_name"], Value::from("Вася, mic"));
 }
 
 #[tokio::test]
@@ -148,9 +149,9 @@ async fn other_participant_when_generated_then_uses_their_name_and_metadata() {
     assert_eq!(version.unwrap(), Some(1));
     assert!(factory.prompts()[0].contains("Участник: Петя"));
     let meta = read_json(&meeting.join("increments/my-increment/v1_meta.json"));
-    assert_eq!(meta["participant_id"], Json::from("speaker_2"));
-    assert_eq!(meta["participant_name"], Json::from("Петя"));
-    assert_eq!(meta["model"], Json::from("gpt-5.6-sol"));
+    assert_eq!(meta["participant_id"], Value::from("speaker_2"));
+    assert_eq!(meta["participant_name"], Value::from("Петя"));
+    assert_eq!(meta["model"], Value::from("gpt-5.6-sol"));
 }
 
 #[tokio::test]
@@ -194,9 +195,9 @@ async fn v1_covers_first_segments_when_generated_then_v2_has_only_the_delta() {
     assert!(prompt.contains("Seg 6") && prompt.contains("Seg 7") && prompt.contains("Seg 8"));
     assert!(!prompt.contains("Seg 1") && !prompt.contains("Seg 5"));
     let meta = read_json(&inc.join("v2_meta.json"));
-    assert_eq!(meta["version"], Json::Int(2));
-    assert_eq!(meta["segment_range"], Json::parse("[6, 8]").unwrap());
-    assert_eq!(meta["segment_count"], Json::Int(3));
+    assert_eq!(meta["version"], Value::Int(2));
+    assert_eq!(meta["segment_range"], pyjson::loads("[6, 8]").unwrap());
+    assert_eq!(meta["segment_count"], Value::Int(3));
 }
 
 #[tokio::test]
@@ -223,10 +224,10 @@ async fn provider_failure_when_generated_then_failed_meta_without_markdown() {
     assert_eq!(version.unwrap(), None);
     let inc = meeting.join("increments/my-increment");
     let meta = read_json(&inc.join("v1_meta.json"));
-    assert_eq!(meta["status"], Json::from("failed"));
+    assert_eq!(meta["status"], Value::from("failed"));
     assert!(meta["error"].as_str().unwrap().contains("timeout"));
-    assert_eq!(meta["prompt_id"], Json::from("my-increment"));
-    assert_eq!(meta["provider"], Json::from("codex"));
+    assert_eq!(meta["prompt_id"], Value::from("my-increment"));
+    assert_eq!(meta["provider"], Value::from("codex"));
     assert!(!inc.join("v1.md").exists());
 }
 
@@ -245,8 +246,8 @@ async fn first_provider_refusing_when_generated_then_the_next_one_writes_the_ver
     assert_eq!(version.unwrap(), Some(1));
     let inc = meeting.join("increments/my-increment");
     let meta = read_json(&inc.join("v1_meta.json"));
-    assert_eq!(meta["provider"], Json::from("claude"));
-    assert_eq!(meta["model"], Json::from("claude-model"));
+    assert_eq!(meta["provider"], Value::from("claude"));
+    assert_eq!(meta["model"], Value::from("claude-model"));
     assert!(std::fs::read_to_string(inc.join("v1.md")).unwrap().ends_with("## Итоги"));
     assert_eq!(factory.asked(), ["codex", "claude"]);
 }
@@ -264,8 +265,8 @@ async fn every_provider_refusing_when_generated_then_failed_meta_names_the_last_
         .with_legacy_env(LegacyEnv::default());
     assert_eq!(generator.generate(MEETING, &meeting, &default_prompt(), false, None).await.unwrap(), None);
     let meta = read_json(&meeting.join("increments/my-increment/v1_meta.json"));
-    assert_eq!(meta["status"], Json::from("failed"));
-    assert_eq!(meta["provider"], Json::from("claude"));
+    assert_eq!(meta["status"], Value::from("failed"));
+    assert_eq!(meta["provider"], Value::from("claude"));
     assert!(meta["error"].as_str().unwrap().contains("claude limit"));
 }
 
@@ -280,7 +281,7 @@ async fn failed_version_when_generated_again_then_counter_moves_past_it_and_segm
         generator(dir.path(), None, &factory).generate(MEETING, &meeting, &default_prompt(), false, None).await;
     assert_eq!(version.unwrap(), Some(2));
     let meta = read_json(&meeting.join("increments/my-increment/v2_meta.json"));
-    assert_eq!(meta["segment_range"], Json::parse("[1, 3]").unwrap());
+    assert_eq!(meta["segment_range"], pyjson::loads("[1, 3]").unwrap());
 }
 
 #[tokio::test]
@@ -296,8 +297,8 @@ async fn stale_generating_placeholder_when_generated_then_marked_failed_and_segm
         generator(dir.path(), None, &factory).generate(MEETING, &meeting, &default_prompt(), false, None).await;
     assert_eq!(version.unwrap(), Some(2));
     let old = read_json(&inc.join("v1_meta.json"));
-    assert_eq!(old["status"], Json::from("failed"));
-    assert_eq!(old["error"], Json::from("stale generating placeholder (process crash recovery)"));
+    assert_eq!(old["status"], Value::from("failed"));
+    assert_eq!(old["error"], Value::from("stale generating placeholder (process crash recovery)"));
 }
 
 #[tokio::test]
@@ -334,7 +335,7 @@ async fn malformed_transcript_line_when_generated_then_error_names_the_line() {
 #[tokio::test]
 async fn only_events_in_delta_when_generated_then_placeholder_removed_and_skipped() {
     let dir = common::meetings_dir();
-    let segments = vec![Json::parse(r#"{"id": 1, "event_type": "gap", "text": "marker"}"#).unwrap()];
+    let segments = vec![pyjson::loads(r#"{"id": 1, "event_type": "gap", "text": "marker"}"#).unwrap()];
     let meeting = make_meeting(dir.path(), MEETING, Some(segments));
     let factory = FakeFactory::new("codex", "m", None, "x");
     let version =
@@ -367,7 +368,7 @@ fn two_versions_when_listed_then_sorted_by_version() {
     std::fs::write(inc.join("v3_meta.json"), "{broken").unwrap();
     let factory = FakeFactory::new("codex", "m", None, "x");
     let result = generator(dir.path(), None, &factory).list_increments(MEETING, "my-increment").unwrap();
-    assert_eq!(result.iter().map(|meta| meta["version"].clone()).collect::<Vec<_>>(), [Json::Int(1), Json::Int(2)]);
+    assert_eq!(result.iter().map(|meta| meta["version"].clone()).collect::<Vec<_>>(), [Value::Int(1), Value::Int(2)]);
 }
 
 #[test]
@@ -380,8 +381,8 @@ fn stored_version_when_fetched_then_meta_and_content() {
     let factory = FakeFactory::new("codex", "m", None, "x");
     let (meta, content) =
         generator(dir.path(), None, &factory).get_increment(MEETING, "my-increment", 1).unwrap().unwrap();
-    assert_eq!(meta["version"], Json::Int(1));
-    assert_eq!(meta["status"], Json::from("completed"));
+    assert_eq!(meta["version"], Value::Int(1));
+    assert_eq!(meta["status"], Value::from("completed"));
     assert!(content.unwrap().contains("## Задачи"));
 }
 
@@ -545,7 +546,7 @@ async fn saved_prompt_override_when_generated_then_config_and_revision_recorded_
     let meeting = make_meeting(&meetings, "configured", None);
     let prompts = write_prompts(dir.path(), &[("my-increment.md", "---\nname: Registry\n---\nRegistry {transcript}")]);
     let store = AiSettingsStore::new(dir.path(), Some(prompts.clone())).with_legacy_env(LegacyEnv::default());
-    let values = Json::parse(
+    let values = pyjson::loads(
         r#"{"prompt": "Custom {user_name}: {transcript}", "providers": ["claude"], "models": {"claude": "custom-claude"}}"#,
     )
     .unwrap();
@@ -561,11 +562,11 @@ async fn saved_prompt_override_when_generated_then_config_and_revision_recorded_
     let versions = meeting.join("increments/my-increment");
     let first_meta = std::fs::read(versions.join("v1_meta.json")).unwrap();
     let first_text = std::fs::read(versions.join("v1.md")).unwrap();
-    let parsed = Json::parse(std::str::from_utf8(&first_meta).unwrap()).unwrap();
-    assert_eq!(parsed["settings_revision"], Json::from(saved.revision.as_str()));
-    assert_eq!(parsed["provider"], Json::from("claude"));
-    assert_eq!(parsed["model"], Json::from("custom-claude"));
-    assert_eq!(parsed["reasoning_effort"], Json::Null);
+    let parsed = pyjson::loads(std::str::from_utf8(&first_meta).unwrap()).unwrap();
+    assert_eq!(parsed["settings_revision"], Value::from(saved.revision.as_str()));
+    assert_eq!(parsed["provider"], Value::from("claude"));
+    assert_eq!(parsed["model"], Value::from("custom-claude"));
+    assert_eq!(parsed["reasoning_effort"], Value::Null);
     store.reset_task("saved:my-increment", None).unwrap();
     factory.set_answer("Second result");
     assert_eq!(generator.generate("configured", &meeting, &default_prompt(), true, None).await.unwrap(), Some(2));
@@ -581,10 +582,10 @@ async fn same_registry_id_when_caller_template_supplied_then_caller_text_and_tra
     let meetings = dir.path().join("meetings");
     let literal = r#"spoken {participants} {meeting_title} {user_name} {"outer":{"key":1}}"#;
     let segment = recog_ai::json::object([
-        ("id", Json::Int(1)),
-        ("ts_display", Json::from("12:00:00")),
-        ("speaker", Json::from("User")),
-        ("text", Json::from(literal)),
+        ("id", Value::Int(1)),
+        ("ts_display", Value::from("12:00:00")),
+        ("speaker", Value::from("User")),
+        ("text", Value::from(literal)),
     ]);
     let meeting = make_meeting(&meetings, "single-pass", Some(vec![segment]));
     let prompts = write_prompts(dir.path(), &[("my-increment.md", "---\nname: Registry\n---\nRegistry {transcript}")]);
@@ -644,9 +645,9 @@ async fn generation_dropped_mid_call_when_cancelled_then_failed_meta_replaces_pl
     let run = generator.generate(MEETING, &meeting, &prompt, false, None);
     assert!(tokio::time::timeout(std::time::Duration::from_millis(200), run).await.is_err());
     let meta = read_json(&meeting.join("increments/my-increment/v1_meta.json"));
-    assert_eq!(meta["status"], Json::from("failed"));
-    assert_eq!(meta["error"], Json::from("cancelled: "));
-    assert_eq!(meta["provider"], Json::from("codex"));
+    assert_eq!(meta["status"], Value::from("failed"));
+    assert_eq!(meta["error"], Value::from("cancelled: "));
+    assert_eq!(meta["provider"], Value::from("codex"));
 }
 
 // --- What tests/parity.rs compared with increment.py, as Python's answers ---
@@ -676,9 +677,9 @@ async fn completed_stale_and_broken_versions_when_generated_then_v4_covers_after
     let factory = FakeFactory::new("codex", "m", None, "x");
     assert_eq!(generate(dir.path(), &meeting, &factory).await.unwrap(), Some(4));
     let v2 = read_json(&inc_dir(&meeting).join("v2_meta.json"));
-    assert_eq!(v2["status"], Json::from("failed"));
-    assert_eq!(v2["error"], Json::from("stale generating placeholder (process crash recovery)"));
-    assert_eq!(read_json(&inc_dir(&meeting).join("v4_meta.json"))["segment_range"], Json::parse("[6, 9]").unwrap());
+    assert_eq!(v2["status"], Value::from("failed"));
+    assert_eq!(v2["error"], Value::from("stale generating placeholder (process crash recovery)"));
+    assert_eq!(read_json(&inc_dir(&meeting).join("v4_meta.json"))["segment_range"], pyjson::loads("[6, 9]").unwrap());
     let prompt = &factory.prompts()[0];
     assert!(prompt.contains("Seg 6") && prompt.contains("Seg 9") && !prompt.contains("Seg 5"), "{prompt}");
 }
@@ -691,7 +692,7 @@ async fn unreadable_time_or_range_when_generated_then_placeholder_kept_and_bad_r
     write_meta(&meeting, 1, generating.as_bytes());
     let factory = FakeFactory::new("codex", "m", None, "x");
     assert_eq!(generate(dir.path(), &meeting, &factory).await.unwrap(), None);
-    assert_eq!(read_json(&inc_dir(&meeting).join("v1_meta.json"))["status"], Json::from("generating"));
+    assert_eq!(read_json(&inc_dir(&meeting).join("v1_meta.json"))["status"], Value::from("generating"));
 
     let dir = common::meetings_dir();
     let meeting = make_meeting(dir.path(), MEETING, None);
@@ -699,7 +700,7 @@ async fn unreadable_time_or_range_when_generated_then_placeholder_kept_and_bad_r
     write_meta(&meeting, 2, br#"{"version": 2, "status": "completed", "segment_range": [1, "3"]}"#);
     write_meta(&meeting, 4, br#"{"status": "completed", "segment_range": [1, 1]}"#);
     assert_eq!(generate(dir.path(), &meeting, &factory).await.unwrap(), Some(3));
-    assert_eq!(read_json(&inc_dir(&meeting).join("v3_meta.json"))["segment_range"], Json::parse("[2, 3]").unwrap());
+    assert_eq!(read_json(&inc_dir(&meeting).join("v3_meta.json"))["segment_range"], pyjson::loads("[2, 3]").unwrap());
 }
 
 #[tokio::test]
@@ -737,16 +738,16 @@ async fn malformed_version_metadata_when_generated_then_python_errors_and_no_cla
 async fn segment_ids_given_transcript_when_claimed_then_missing_id_is_zero_and_text_id_is_an_error() {
     let dir = common::meetings_dir();
     let segments = vec![
-        Json::parse(r#"{"speaker": "Вася", "text": "Без номера"}"#).unwrap(),
-        Json::parse(r#"{"id": 4, "speaker": "Вася", "text": "Четыре"}"#).unwrap(),
+        pyjson::loads(r#"{"speaker": "Вася", "text": "Без номера"}"#).unwrap(),
+        pyjson::loads(r#"{"id": 4, "speaker": "Вася", "text": "Четыре"}"#).unwrap(),
     ];
     let meeting = make_meeting(dir.path(), MEETING, Some(segments));
     let factory = FakeFactory::new("codex", "m", None, "x");
     assert_eq!(generate(dir.path(), &meeting, &factory).await.unwrap(), Some(1));
-    assert_eq!(read_json(&inc_dir(&meeting).join("v1_meta.json"))["segment_range"], Json::parse("[0, 4]").unwrap());
+    assert_eq!(read_json(&inc_dir(&meeting).join("v1_meta.json"))["segment_range"], pyjson::loads("[0, 4]").unwrap());
 
     let dir = common::meetings_dir();
-    let meeting = make_meeting(dir.path(), MEETING, Some(vec![Json::parse(r#"{"id": "x", "text": "t"}"#).unwrap()]));
+    let meeting = make_meeting(dir.path(), MEETING, Some(vec![pyjson::loads(r#"{"id": "x", "text": "t"}"#).unwrap()]));
     let error = generate(dir.path(), &meeting, &factory).await.unwrap_err();
     assert_eq!(error.to_string(), "segment id is a str");
 }
@@ -760,7 +761,7 @@ async fn covered_meeting_when_forced_then_next_version_has_the_whole_transcript(
     assert_eq!(generator.generate(MEETING, &meeting, &default_prompt(), false, None).await.unwrap(), Some(1));
     assert_eq!(generator.generate(MEETING, &meeting, &default_prompt(), false, None).await.unwrap(), None);
     assert_eq!(generator.generate(MEETING, &meeting, &default_prompt(), true, None).await.unwrap(), Some(2));
-    assert_eq!(read_json(&inc_dir(&meeting).join("v2_meta.json"))["segment_range"], Json::parse("[1, 3]").unwrap());
+    assert_eq!(read_json(&inc_dir(&meeting).join("v2_meta.json"))["segment_range"], pyjson::loads("[1, 3]").unwrap());
     assert_eq!(factory.prompts().len(), 2);
 }
 
@@ -811,7 +812,7 @@ async fn participant_without_name_when_generated_then_recorded_by_id() {
         .generate(MEETING, &meeting, &default_prompt(), false, Some("speaker_2"))
         .await;
     assert_eq!(version.unwrap(), Some(1));
-    assert_eq!(read_json(&inc_dir(&meeting).join("v1_meta.json"))["participant_name"], Json::from("speaker_2"));
+    assert_eq!(read_json(&inc_dir(&meeting).join("v1_meta.json"))["participant_name"], Value::from("speaker_2"));
     assert!(factory.prompts()[0].starts_with("Участник: speaker_2\n"));
 }
 
@@ -833,8 +834,8 @@ async fn malformed_meta_fields_after_the_claim_when_generated_then_failed_versio
         let factory = FakeFactory::new("codex", "m", None, "x");
         assert_eq!(generate(dir.path(), &meeting, &factory).await.unwrap(), None);
         let failed = read_json(&inc_dir(&meeting).join("v1_meta.json"));
-        assert_eq!(failed["status"], Json::from("failed"), "{message}");
-        assert_eq!(failed["error"], Json::from(message));
+        assert_eq!(failed["status"], Value::from("failed"), "{message}");
+        assert_eq!(failed["error"], Value::from(message));
         assert!(!inc_dir(&meeting).join("v1.md").exists());
         assert_eq!(factory.prompts().len(), calls, "{message}");
     }
@@ -855,16 +856,16 @@ fn several_prompt_directories_when_listing_all_then_sorted_nonempty_ones_after_m
     std::fs::write(increments.join("notes.txt"), "not a prompt").unwrap();
     let factory = FakeFactory::new("codex", "m", None, "x");
     let all = generator(dir.path(), None, &factory).list_all_increments(MEETING).unwrap();
-    let listed: Vec<(String, Vec<Json>)> = all
+    let listed: Vec<(String, Vec<Value>)> = all
         .into_iter()
         .map(|(prompt, metas)| (prompt, metas.iter().map(|meta| meta["version"].clone()).collect()))
         .collect();
     assert_eq!(
         listed,
         [
-            ("alpha".to_owned(), vec![Json::Int(1)]),
-            ("my-increment".to_owned(), vec![Json::Int(1)]),
-            ("team".to_owned(), vec![Json::Int(1), Json::Int(2)]),
+            ("alpha".to_owned(), vec![Value::Int(1)]),
+            ("my-increment".to_owned(), vec![Value::Int(1)]),
+            ("team".to_owned(), vec![Value::Int(1), Value::Int(2)]),
         ]
     );
     assert!(increments.join("my-increment/v1_meta.json").exists());
@@ -899,7 +900,10 @@ fn malformed_version_metadata_when_listed_then_python_errors_and_unversioned_fir
     write_meta(&meeting, 1, br#"{"status": "completed"}"#);
     let factory = FakeFactory::new("codex", "m", None, "x");
     let metas = generator(dir.path(), None, &factory).list_increments(MEETING, "my-increment").unwrap();
-    assert_eq!(metas, [Json::parse(r#"{"status": "completed"}"#).unwrap(), Json::parse(r#"{"version": 2}"#).unwrap()]);
+    assert_eq!(
+        metas,
+        [pyjson::loads(r#"{"status": "completed"}"#).unwrap(), pyjson::loads(r#"{"version": 2}"#).unwrap()]
+    );
 }
 
 #[test]
@@ -918,7 +922,7 @@ fn unreadable_version_when_fetched_then_none_or_decode_error_and_no_markdown_is_
     );
     assert_eq!(
         generator.get_increment(MEETING, "my-increment", 3).unwrap(),
-        Some((Json::parse(r#"{"version": 3}"#).unwrap(), None))
+        Some((pyjson::loads(r#"{"version": 3}"#).unwrap(), None))
     );
 }
 
@@ -950,7 +954,7 @@ const AGED: &str = "2000-01-01T00:00:00+00:00";
 /// refresh it, and records the metadata it saw refreshed.
 struct HeartbeatWatch {
     meta: PathBuf,
-    seen: Arc<Mutex<Option<Json>>>,
+    seen: Arc<Mutex<Option<Value>>>,
 }
 
 impl recog_ai::provider::AiProvider for HeartbeatWatch {
@@ -969,12 +973,12 @@ impl recog_ai::provider::AiProvider for HeartbeatWatch {
     fn complete<'a>(&'a self, _prompt: &'a str) -> recog_ai::provider::BoxFuture<'a, recog_ai::Result<String>> {
         Box::pin(async move {
             let mut meta = read_json(&self.meta);
-            meta.as_object_mut().unwrap().insert("generated_at".into(), Json::from(AGED));
-            std::fs::write(&self.meta, meta.dumps(None)).unwrap();
+            meta.as_object_mut().unwrap().insert("generated_at", Value::from(AGED));
+            std::fs::write(&self.meta, pyjson::dumps(&meta, None)).unwrap();
             for _ in 0..500 {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                let current = std::fs::read_to_string(&self.meta).ok().and_then(|text| Json::parse(&text).ok());
-                if let Some(current) = current.filter(|m| m["generated_at"] != Json::from(AGED)) {
+                let current = std::fs::read_to_string(&self.meta).ok().and_then(|text| pyjson::loads(&text).ok());
+                if let Some(current) = current.filter(|m| m["generated_at"] != Value::from(AGED)) {
                     *self.seen.lock().unwrap() = Some(current);
                     break;
                 }
@@ -986,7 +990,7 @@ impl recog_ai::provider::AiProvider for HeartbeatWatch {
 
 struct HeartbeatFactory {
     meta: PathBuf,
-    seen: Arc<Mutex<Option<Json>>>,
+    seen: Arc<Mutex<Option<Value>>>,
 }
 
 impl recog_ai::provider::ProviderFactory for HeartbeatFactory {
@@ -1013,10 +1017,10 @@ async fn long_generation_when_heartbeat_fires_then_generating_placeholder_gets_a
     let version = generator.generate(MEETING, &meeting, &default_prompt(), false, None).await;
     assert_eq!(version.unwrap(), Some(1));
     let refreshed = seen.lock().unwrap().clone().expect("the heartbeat refreshed the placeholder");
-    assert_eq!(refreshed["status"], Json::from("generating"));
+    assert_eq!(refreshed["status"], Value::from("generating"));
     let stamp = refreshed["generated_at"].as_str().unwrap().to_owned();
     assert!(stamp.as_str() > "2026", "{stamp}");
-    assert_eq!(read_json(&inc_dir(&meeting).join("v1_meta.json"))["status"], Json::from("completed"));
+    assert_eq!(read_json(&inc_dir(&meeting).join("v1_meta.json"))["status"], Value::from("completed"));
 }
 
 #[tokio::test]
