@@ -27,9 +27,9 @@ async fn unknown_path_or_method_when_requested_then_404_or_405_with_allow() {
 async fn path_with_or_without_its_slash_when_requested_then_307_to_its_twin_with_the_query() {
     let app = App::new();
     for (path, location) in
-        [("/api/meetings/?x=1", "http://ui.test/api/meetings?x=1"), ("/static", "http://ui.test/static/")]
+        [("/api/meetings/?x=1", "http://localhost:9080/api/meetings?x=1"), ("/static", "http://localhost:9080/static/")]
     {
-        let response = app.response("GET", path, &[("host", "ui.test")]).await;
+        let response = app.response("GET", path, &[("host", "localhost:9080")]).await;
 
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{path}");
         assert_eq!(response.headers()["location"], location, "{path}");

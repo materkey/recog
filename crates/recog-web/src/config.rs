@@ -35,6 +35,9 @@ pub struct Config {
     pub bridge_ws_url: String,
     /// `[web] extra_ws_origins` and the configured conference hosts.
     pub extra_origins: Vec<String>,
+    /// The hostnames of `[web] extra_ws_origins` alone: the names the web UI is opened
+    /// under besides `localhost` and IP addresses (`host_check`).
+    pub allowed_hosts: Vec<String>,
     pub external_paths: Vec<(PathBuf, Option<String>)>,
     /// `MIC_SPEAKER_NAME`, `Me` when unset.
     pub mic_speaker_name: String,
@@ -85,6 +88,7 @@ impl Config {
             home,
             bridge_ws_url: install.web.bridge_ws_url.clone(),
             extra_origins: ws_origin::extra_origins(&install),
+            allowed_hosts: crate::host_check::allowed_hosts(&install.web.extra_ws_origins),
             external_paths: external_paths(&install.web.external_meetings_paths),
             mic_speaker_name: if mic.is_empty() { "Me".to_owned() } else { mic.to_owned() },
             install,

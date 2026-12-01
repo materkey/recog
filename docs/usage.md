@@ -404,8 +404,20 @@ still overrides it. The ones you are most likely to touch:
 - `RECOG_EXTRA_WS_ORIGINS` — comma-separated extra origins allowed to open the
   bridge / live-stream WebSockets. The shipped conference hosts are built in
   (`crates/recog-core/src/ws_origin.rs`, mirroring the extension's `manifest.json`); if your
-  conferences live on another host, add it **both** here and to the extension's
-  `manifest.json` (that is a separate rebuild).
+  conferences live on another Jitsi or Element host, list it in `[conferences]`
+  ([conference hosts](conference-hosts.md)), not here; an origin stays here
+  only if that section's rules refuse it (one with a port, for example), and a
+  built-in host needs no entry anywhere. The hostnames of this
+  list are also the names the web UI may be opened under: the web server
+  answers only to `localhost`, an IP address and these hosts, and a request to
+  any other name gets 403. If you open the web UI under another name (a
+  reverse proxy), list that origin here, e.g. `https://recog.example.org`, and
+  have the proxy pass the browser's `Host` on, port included (nginx:
+  `proxy_set_header Host $http_host;`; its default sends the upstream's name
+  instead, and `$host` drops the port, which the web server's redirects need).
+  A proxy that replaces `Host` with an IP address must itself refuse names
+  other than its own: the web server then cannot see which name the browser
+  asked for.
 - `RECOG_ASR_BACKEND`, `RECOG_ASR_REMOTE_URL` — see [Remote ASR](#remote-asr) and
   [ASR on wavo](#asr-on-wavo).
 - `RECOG_COPILOT_AUTOSPAWN`, `RECOG_COPILOT_GRACE_S`, `RECOG_COPILOT_MCP_URL` —

@@ -107,8 +107,14 @@
 # each "path" or "path:source".
 # external_meetings_paths = ["/path/to/ktalk-export/meetings", "/path/to/other/meetings:other"]
 # RECOG_EXTRA_WS_ORIGINS: extra exact origins allowed to open the bridge and
-# live-stream WebSockets, for backend-only integrations.
-# extra_ws_origins = ["https://meet.example.com"]
+# live-stream WebSockets, for backend-only integrations. Their hostnames are
+# also the names the web UI may be opened under: the web server answers only
+# to localhost, an IP address and these hosts, and anything else gets 403. If
+# you open the web UI under another name (a reverse proxy), list that origin;
+# the proxy must pass the browser's Host on, port included. A conference host
+# belongs in [conferences] above, not here, unless that section refuses its
+# origin (one with a port, for example).
+# extra_ws_origins = ["https://recog.example.org"]
 # RECOG_BRIDGE_WS_URL: bridge WebSocket the web server subscribes to.
 # bridge_ws_url = "ws://localhost:8766"
 # RECOG_WEB_RUNTIME: no effect, the web server is always bin/recog-web (which

@@ -31,6 +31,7 @@ pub mod audio;
 pub mod bridge_subscriber;
 pub mod config;
 pub mod desktop;
+pub mod host_check;
 pub mod json;
 pub mod live_stream;
 pub mod live_watcher;

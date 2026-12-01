@@ -1,4 +1,4 @@
-//! The WebSocket Origin allowlist of the bridge and the live-stream endpoint — the
+//! The WebSocket Origin allowlist of the bridge and the web server's endpoints — the
 //! port of `recog/ws_origin.py`.
 //!
 //! WebSockets bypass CORS, so both servers check the Origin header at accept time: the

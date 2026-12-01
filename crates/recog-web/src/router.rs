@@ -38,7 +38,7 @@
 //! | GET, DELETE, POST | `/api/meetings/{meeting_id}/chat` |
 //! | GET | `/api/meetings/{meeting_id}/audio/{segment_index}?track=` |
 //! | GET | `/` |
-//! | WebSocket | `/api/meetings/{meeting_id}/watch` |
+//! | WebSocket | `/api/meetings/{meeting_id}/watch` (Origin allowlist) |
 //! | WebSocket | `/api/live/stream` (Origin allowlist) |
 //! | GET, HEAD | `/static/{path}` |
 //!

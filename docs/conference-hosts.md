@@ -44,6 +44,10 @@ Jitsi runs on its configured hosts. Element Call injects only into the bundled
 URL uses that iframe's origin and the Matrix room ID. Backend WebSocket checks
 allow the same exact configured origins. `RECOG_EXTRA_WS_ORIGINS` remains
 available for backend-only integrations; it does not change extension injection.
+Its origins, and not the conference hosts above, also name the hosts the web UI
+may be opened under (see `RECOG_EXTRA_WS_ORIGINS` in [usage](usage.md#environment-variables)),
+so list a conference host there only when the rules above refuse its origin
+(one with a port, for example), and never a built-in host.
 Google Meet needs no configuration: the extension runs on every
 `meet.google.com` page and joins a meeting only on a room path
 (`/abc-defg-hij`, or `/meet/abc-defg-hij` when opened from an outside link).

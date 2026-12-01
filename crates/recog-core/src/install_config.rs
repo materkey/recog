@@ -292,7 +292,8 @@ section!(
     /// `[web]`.
     WebSettings, "web" {
         bridge_ws_url: String = ("RECOG_BRIDGE_WS_URL", Text, "ws://localhost:8766".into()),
-        /// Exact origins allowed besides the conference hosts, backend only.
+        /// Exact origins allowed besides the conference hosts, backend only. Their
+        /// hostnames are the names the web server answers to besides the local ones.
         extra_ws_origins: Vec<String> = ("RECOG_EXTRA_WS_ORIGINS", List, Vec::new()),
         /// Read-only meeting directories of other sources: "path" or "path:source".
         external_meetings_paths: Vec<String> = ("EXTERNAL_MEETINGS_PATHS", List, Vec::new()),

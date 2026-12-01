@@ -7,6 +7,41 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-01
+
+### Action required
+
+- **The web UI answers only under its own names.** The web server refuses,
+  with 403, a request whose `Host` is not `localhost`, an IP address or the
+  host of an origin in `[web] extra_ws_origins` (`RECOG_EXTRA_WS_ORIGINS`).
+  Before, a web page whose DNS name was pointed at your computer (DNS
+  rebinding) could read every meeting and change settings through your
+  browser. Nothing changes if you open the UI at `127.0.0.1:9080` or
+  `localhost:9080`, by an IP address, or under a name whose origin is already
+  in `extra_ws_origins`, which the live transcript needed anyway. If you open
+  it under another DNS name (a reverse proxy, a name from `/etc/hosts`) and
+  get 403, add that origin to `config.toml`, for example
+  `extra_ws_origins = ["https://recog.example.org"]` in `[web]`. A reverse
+  proxy must pass the browser's `Host` on, port included (nginx:
+  `proxy_set_header Host $http_host;`; its default sends the upstream's name,
+  and a DNS name there is refused). Every host in `extra_ws_origins` is now a
+  name the web server answers to, so take conference hosts out of that list.
+  A built-in host needs no entry at all, and a Jitsi or Element host belongs
+  in `[conferences]`, which admits its pages to the WebSockets without that.
+  Leave in `extra_ws_origins` only an origin `[conferences]` refuses by its
+  rules (docs/conference-hosts.md; one with a port, for example) and what
+  other integrations need. Run `cargo setup` and `recog service restart`.
+
+### Changed
+
+- The per-meeting WebSocket `/api/meetings/{id}/watch` checks the page's
+  origin as the live stream does: only the web UI and the conference hosts'
+  pages may open it, and a page of any other site can no longer follow a
+  meeting's new transcript lines through your browser. The web UI does not
+  use this socket; a page of your own that does needs its origin in
+  `extra_ws_origins` unless it is `http://localhost:9080` or
+  `http://127.0.0.1:9080`. Run `cargo setup` and `recog service restart`.
+
 ## 2026-11-29
 
 ### Action required

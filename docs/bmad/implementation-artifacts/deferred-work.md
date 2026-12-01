@@ -224,6 +224,8 @@ resolution: resolved by sweep bundle dw-copilot-deferred-followup-reviews
 - source_spec: `_bmad-output/implementation-artifacts/spec-ws-origin-allowlist.md`
   summary: The sibling WS endpoint `/api/meetings/{meeting_id}/watch` (`recog/web/server.py` `watch_meeting`) still accepts any browser Origin — a malicious page can stream stored/live meeting transcript updates cross-origin, the same CORS-bypass class DW-13 closed on `/api/live/stream` and the bridge; the DW-13 intent named only `_handle_client` and `live_stream`, so this read-only surface stayed out of scope.
   evidence: `watch_meeting` calls `websocket.accept()` with no `origin_allowed()` check while `live_stream` fifteen lines below now guards; no test in the repo connects to the `/watch` route at all (every `websocket_connect` targets `/api/live/stream`). Fix is mechanical: the same pre-accept guard plus a mirror of `test_disallowed_origin_denied_and_never_registered` asserting `transcript_watcher` never registers the socket.
+  status: done 2026-12-01
+  resolution: both WebSocket routes pass `origin_rejection` in `upgrade` of `crates/recog-web/src/server.rs`; `crates/recog-web/tests/watch_socket.rs` holds the denied and the admitted handshakes.
 
 - source_spec: `_bmad-output/implementation-artifacts/spec-dw-9-manual-session-tmux-probe-readoption.md`
   summary: `recog-service.sh stop` and `uninstall` can race the asynchronously terminating copilot supervisor, allowing an in-flight or newly scheduled spawn to recreate a tmux session after terminal cleanup reports success.

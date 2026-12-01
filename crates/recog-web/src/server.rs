@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use axum::body::Body;
 use axum::extract::{FromRequest as _, Request, State, WebSocketUpgrade};
 use axum::http::{Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::Response;
 use axum::{Extension, Router};
 use recog_ai::provider::{CliProviderFactory, ProviderFactory};
@@ -32,7 +33,7 @@ use crate::transcript_watcher::TranscriptWatcher;
 use crate::user_profile::ProfileCoordinator;
 use crate::util::BoxFuture;
 use crate::watch::FsWatcher;
-use crate::{json, live_stream, permissions_window, routes, static_files};
+use crate::{host_check, json, live_stream, permissions_window, routes, static_files};
 
 /// Frames a browser may send upstream through the live stream.
 pub const INBOUND_COPILOT_TYPES: [&str; 3] =
@@ -300,7 +301,19 @@ pub fn app(state: Arc<AppState>) -> Router {
     Router::new()
         .route(permissions_window::PATH, axum::routing::post(permissions_window::open))
         .fallback(dispatch)
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&state), own_host_only))
         .with_state(state)
+}
+
+/// What every request passes before its route, a static file or a WebSocket
+/// handshake: the 403 of a Host that is not one of this server's names
+/// (`host_check`), which is what a page behind a re-pointed DNS name sends.
+async fn own_host_only(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
+    let Some(reason) = host_check::host_rejection(request.headers(), request.uri(), &state.config.allowed_hosts) else {
+        return next.run(request).await;
+    };
+    crate::util::log_rate_limited("frontend-host-reject", &format!("[Frontend] Rejected a request with {reason}"));
+    responses::plain(StatusCode::FORBIDDEN, host_check::REFUSAL, &[])
 }
 
 fn quote_path(path: &str) -> String {
@@ -363,12 +376,10 @@ async fn upgrade(state: Arc<AppState>, request: Request, path: &str) -> Response
     let Some((route, params)) = router::ws_route(path) else {
         return responses::plain(StatusCode::FORBIDDEN, "", &[]);
     };
-    if route == WsRoute::LiveStream
-        && let Some(reason) = live_stream::origin_rejection(request.headers(), &state.config.extra_origins)
-    {
+    if let Some(reason) = live_stream::origin_rejection(request.headers(), &state.config.extra_origins) {
         crate::util::log_rate_limited(
             "frontend-ws-origin-reject",
-            &format!("[Frontend] Rejected /api/live/stream connection from {reason}"),
+            &format!("[Frontend] Rejected {} connection from {reason}", request.uri().path()),
         );
         return responses::plain(StatusCode::FORBIDDEN, "", &[]);
     }

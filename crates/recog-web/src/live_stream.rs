@@ -1,8 +1,8 @@
 //! The two WebSocket endpoints: `/api/live/stream` (the live meeting, the Copilot
 //! relay) and `/api/meetings/{id}/watch`.
 //!
-//! The live stream is gated by the Origin allowlist before the handshake completes
-//! (WebSockets bypass CORS), sends `init` with the current meeting, then the cached
+//! Both are gated by the Origin allowlist before the handshake completes (WebSockets
+//! bypass CORS). The live stream sends `init` with the current meeting, then the cached
 //! agent-state frame and the shared dialog (`copilot_history`), and relays the
 //! browser's three Copilot frame types to the bridge verbatim, answering
 //! `bridge_disconnected` when the link is down. Closing a tab sends nothing upstream.
@@ -23,7 +23,7 @@ use crate::request::loads_untrusted;
 use crate::server::{AppState, INBOUND_COPILOT_TYPES};
 use crate::util::Client;
 
-/// Why a live-stream handshake is refused: duplicate Origin headers or an origin
+/// Why a WebSocket handshake is refused: duplicate Origin headers or an origin
 /// outside the allowlist.
 #[must_use]
 pub fn origin_rejection(headers: &HeaderMap, extra: &[String]) -> Option<String> {
