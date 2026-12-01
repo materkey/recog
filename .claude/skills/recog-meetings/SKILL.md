@@ -34,6 +34,35 @@ Override with:
 - `--path /custom/path` argument
 - `RECOG_MEETINGS_PATH` environment variable
 
+## Privacy
+
+Recog has a Privacy setting (the Privacy toggle in its web UI, kept as `privacy.json`
+in the data directory). While it is on, the script hides who said what, as Recog hides
+names from its Copy/Export and from the meeting Copilot:
+
+- `--meeting`, `--text` and `--list-meetings` show speakers and participants as
+  `speaker_0`, `speaker_1`, … Each meeting numbers its own speakers in order of first
+  appearance, so `speaker_0` of one meeting and `speaker_0` of another are usually
+  different people, and the numbers do not match those of Recog's Copy/Export or
+  Copilot. Use a number only within its meeting and don't guess who is behind it.
+  What was said and the meeting titles stay as they are.
+- `--speaker` and `--list-speakers` stop with an error: a search by a real name over
+  hidden names would tell which `speaker_N` is whom.
+- `--stats` works as usual.
+
+The script says on stderr that Privacy is on. When it refuses a mode or cannot read
+the setting, it prints nothing on stdout, exits with code 1 and explains on stderr;
+for a broken setting it names the file, which the user has to fix or delete by hand.
+Pass that text on to the user and stop there. Don't get around it by reading the
+meeting files (`meta.json`, `transcript.jsonl`) yourself or through another tool that
+prints transcripts, such as `recog meetings`: the user turned Privacy on so that names
+would not reach you. If they want names, they can turn Privacy off in the Recog web UI
+and ask again.
+
+The script reads the setting from the data directory holding the meetings and from the
+default one (`RECOG_DATA_DIR` of the environment, else `~/.recog`); it does not read
+Recog's `.env`. When the data lives elsewhere, pass `--path <data dir>/meetings`.
+
 ## Data Format
 
 Each meeting is stored in a folder `YYYY-MM-DD_HHMMSS_<uuid>/` containing:

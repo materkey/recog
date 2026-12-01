@@ -280,13 +280,19 @@ answer then says.
 ## Copilot
 
 The **Privacy** toggle in the live and meeting views replaces speaker names with
-`speaker_N` in Copy/Export and in Copilot MCP transcript snapshots, queued events
-and push notifications. MCP receives a masked user profile with no real-name
+`speaker_N` in Copy/Export, in Copilot MCP transcript snapshots, queued events
+and push notifications, and in the output of the `recog-meetings` search skill,
+which numbers the speakers of each meeting separately and refuses its searches by
+speaker name while Privacy is on. MCP receives a masked user profile with no real-name
 aliases. The setting is shared across browsers and persisted in `privacy.json`
 under the data directory; a running MCP channel reads it before each delivery.
 Transcript text, meeting titles and custom instructions stay unchanged, including
 names written or spoken inside them. Saved recordings retain their original
 labels, and enabling Privacy cannot retract context already sent to an agent.
+Privacy changes only what these paths hand out: an agent that reads the meeting
+files under the data directory itself, or runs `recog meetings`, sees the real
+names. A copy of the skill installed with `npx skills add` before 2026-12-01
+ignores the setting until the README's install command is run again.
 
 All four units — including the copilot supervisor — are installed everywhere;
 there is no separate flag. **AI-функции** in **Settings → Промпты и модели**

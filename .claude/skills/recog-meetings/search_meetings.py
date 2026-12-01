@@ -41,6 +41,20 @@ from collections import defaultdict
 from datetime import datetime, date
 from pathlib import Path
 
+SYSTEM_SPEAKER_ID = "__system__"
+# The modes that print nothing but speaker_N while Privacy is on; every other mode is
+# refused then.
+PRIVACY_MODES = {"stats", "list_meetings", "meeting", "text"}
+
+
+def get_data_dir() -> Path:
+    """The recog data directory: RECOG_DATA_DIR of the environment, else ~/.recog.
+
+    recog itself also reads RECOG_DATA_DIR from the checkout's .env and keeps a
+    legacy root in the checkout; this script sees neither."""
+    data_dir = os.getenv("RECOG_DATA_DIR", "").strip()
+    return Path(data_dir).expanduser() if data_dir else Path.home() / ".recog"
+
 
 def get_meetings_path() -> Path:
     """Get meetings directory path from env or default."""
@@ -49,8 +63,7 @@ def get_meetings_path() -> Path:
         return Path(env_path)
 
     # Default: the recog data directory (see recog.config.get_data_dir)
-    data_dir = os.getenv("RECOG_DATA_DIR", "").strip()
-    default = (Path(data_dir).expanduser() if data_dir else Path.home() / ".recog") / "meetings"
+    default = get_data_dir() / "meetings"
     if default.exists():
         return default
 
@@ -72,7 +85,105 @@ def parse_date(date_str: str) -> date:
     raise ValueError(f"Cannot parse date: {date_str}")
 
 
-def load_meeting(meeting_dir: Path) -> dict | None:
+class PrivacyError(Exception):
+    """The Privacy setting cannot be read."""
+
+
+def read_privacy(data_dir: Path) -> bool:
+    """Whether privacy.json of a data directory turns Privacy on, read as recog's
+    PrivacyStore reads it: no file is off, anything but {"enabled": <bool>} an error."""
+    path = data_dir / "privacy.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as error:
+        raise PrivacyError(f"{path}: {error}") from error
+    enabled = data.get("enabled") if isinstance(data, dict) else None
+    if not isinstance(enabled, bool):
+        raise PrivacyError(f"{path}: Invalid privacy setting")
+    return enabled
+
+
+def privacy_enabled(meetings_path: Path) -> bool:
+    """Whether Privacy is on for these meetings: on in the data directory holding them,
+    taken as written and with links resolved, or in the default one, so that a copy of
+    the meetings elsewhere does not get around the setting."""
+    meetings = meetings_path.expanduser()
+    places = [meetings.absolute().parent, meetings.resolve().parent, get_data_dir()]
+    return any([read_privacy(place) for place in dict.fromkeys(places)])
+
+
+def is_system(segment: dict) -> bool:
+    return segment.get("speaker_id") == SYSTEM_SPEAKER_ID or bool(segment.get("event_type"))
+
+
+def speaker_aliases(segments: list) -> dict:
+    """speaker_N for each speaker name of a meeting, in order of first appearance."""
+    aliases = {}
+    for segment in segments:
+        name = segment.get("speaker")
+        if not is_system(segment) and isinstance(name, str) and name:
+            aliases.setdefault(name, f"speaker_{len(aliases)}")
+    return aliases
+
+
+def alias_of(aliases: dict, name) -> str:
+    return aliases.get(name, "speaker_?") if isinstance(name, str) else "speaker_?"
+
+
+def participant_aliases(participants: dict, segments: list, aliases: dict) -> dict:
+    """The alias of each participant. A participant is kept by speaker_id under the
+    latest name, so it takes the alias of its own rows, the local one that of the
+    microphone's rows, and only then the alias of its name; the silent ones take the
+    next numbers. The system participant is left out."""
+    spoken = [segment for segment in segments if not is_system(segment)]
+    by_id = {}
+    for segment in spoken:
+        by_id.setdefault(segment.get("speaker_id"), alias_of(aliases, segment.get("speaker")))
+    local = next((alias_of(aliases, s.get("speaker")) for s in spoken if s.get("is_local")), None)
+    result = {}
+    silent = len(aliases)
+    for key, participant in participants.items():
+        if key == SYSTEM_SPEAKER_ID:
+            continue
+        participant = participant if isinstance(participant, dict) else {}
+        name = participant.get("name")
+        alias = by_id.get(key)
+        if alias is None and participant.get("is_local"):
+            alias = local
+        if alias is None and isinstance(name, str):
+            alias = aliases.get(name)
+        if alias is None:
+            alias = f"speaker_{silent}"
+            silent += 1
+        result[key] = alias
+    return result
+
+
+def mask_meeting(meta: dict, segments: list) -> tuple[dict, list]:
+    """The meeting with speaker_N wherever it holds a name, except in what was said
+    and in the title, which Privacy leaves as they are."""
+    aliases = speaker_aliases(segments)
+    participants = meta.get("participants")
+    participants = participants if isinstance(participants, dict) else {}
+    masked_participants = {}
+    for key, alias in participant_aliases(participants, segments, aliases).items():
+        entry = participants[key] if isinstance(participants[key], dict) else {}
+        kept = {field: entry[field] for field in ("is_local", "first_seen") if field in entry}
+        masked_participants[alias] = {"name": alias, **kept}
+    masked_segments = []
+    for segment in segments:
+        if not is_system(segment):
+            alias = alias_of(aliases, segment.get("speaker"))
+            segment = {**segment, "speaker": alias}
+            if "speaker_id" in segment:
+                segment["speaker_id"] = alias
+        masked_segments.append(segment)
+    return {**meta, "participants": masked_participants}, masked_segments
+
+
+def load_meeting(meeting_dir: Path, *, masked: bool) -> dict | None:
     """Load meeting metadata and transcript."""
     meta_path = meeting_dir / "meta.json"
     transcript_path = meeting_dir / "transcript.jsonl"
@@ -96,10 +207,14 @@ def load_meeting(meeting_dir: Path) -> dict | None:
                     except json.JSONDecodeError:
                         continue
 
+    if masked:
+        meta, segments = mask_meeting(meta, segments)
     return {"meta": meta, "segments": segments}
 
 
-def iter_meetings(meetings_path: Path, from_date: date = None, to_date: date = None):
+def iter_meetings(
+    meetings_path: Path, from_date: date = None, to_date: date = None, *, masked: bool
+):
     """Iterate over meetings, optionally filtered by date."""
     if not meetings_path.exists():
         return
@@ -120,7 +235,7 @@ def iter_meetings(meetings_path: Path, from_date: date = None, to_date: date = N
             except ValueError:
                 pass
 
-        meeting = load_meeting(meeting_dir)
+        meeting = load_meeting(meeting_dir, masked=masked)
         if meeting:
             yield meeting
 
@@ -133,7 +248,8 @@ def search_by_speaker(meetings_path: Path, speaker_pattern: str,
     speaker_re = re.compile(speaker_pattern, re.IGNORECASE)
     text_re = re.compile(text_pattern, re.IGNORECASE) if text_pattern else None
 
-    for meeting in iter_meetings(meetings_path, from_date, to_date):
+    # Real names: main() refuses a search by speaker while Privacy is on.
+    for meeting in iter_meetings(meetings_path, from_date, to_date, masked=False):
         meta = meeting["meta"]
         segments = meeting["segments"]
 
@@ -188,13 +304,19 @@ def search_by_speaker(meetings_path: Path, speaker_pattern: str,
     return results
 
 
-def search_by_text(meetings_path: Path, text_pattern: str,
-                   from_date: date = None, to_date: date = None) -> list[dict]:
+def search_by_text(
+    meetings_path: Path,
+    text_pattern: str,
+    from_date: date = None,
+    to_date: date = None,
+    *,
+    masked: bool,
+) -> list[dict]:
     """Search for segments by text content."""
     results = []
     text_re = re.compile(text_pattern, re.IGNORECASE)
 
-    for meeting in iter_meetings(meetings_path, from_date, to_date):
+    for meeting in iter_meetings(meetings_path, from_date, to_date, masked=masked):
         meta = meeting["meta"]
 
         for seg in meeting["segments"]:
@@ -221,7 +343,8 @@ def list_speakers(meetings_path: Path, from_date: date = None, to_date: date = N
     """Get list of all speakers with segment counts."""
     speaker_stats = defaultdict(lambda: {"count": 0, "meetings": set(), "words": 0})
 
-    for meeting in iter_meetings(meetings_path, from_date, to_date):
+    # Real names: main() refuses the speaker list while Privacy is on.
+    for meeting in iter_meetings(meetings_path, from_date, to_date, masked=False):
         meta = meeting["meta"]
 
         for seg in meeting["segments"]:
@@ -258,7 +381,9 @@ def get_stats(meetings_path: Path, from_date: date = None, to_date: date = None)
         "latest": None,
     }
 
-    for meeting in iter_meetings(meetings_path, from_date, to_date):
+    # Real names, printed only as a count: aliases, numbered in each meeting
+    # separately, would count the speakers of the busiest meeting.
+    for meeting in iter_meetings(meetings_path, from_date, to_date, masked=False):
         meta = meeting["meta"]
         stats["meetings"] += 1
 
@@ -281,11 +406,13 @@ def get_stats(meetings_path: Path, from_date: date = None, to_date: date = None)
     return stats
 
 
-def list_meetings(meetings_path: Path, from_date: date = None, to_date: date = None) -> list[dict]:
+def list_meetings(
+    meetings_path: Path, from_date: date = None, to_date: date = None, *, masked: bool
+) -> list[dict]:
     """List all meetings."""
     results = []
 
-    for meeting in iter_meetings(meetings_path, from_date, to_date):
+    for meeting in iter_meetings(meetings_path, from_date, to_date, masked=masked):
         meta = meeting["meta"]
         participants = list(meta.get("participants", {}).values())
 
@@ -303,10 +430,10 @@ def list_meetings(meetings_path: Path, from_date: date = None, to_date: date = N
     return results
 
 
-def get_meeting_transcript(meetings_path: Path, meeting_id: str) -> list[dict]:
+def get_meeting_transcript(meetings_path: Path, meeting_id: str, *, masked: bool) -> list[dict]:
     """Get full transcript of a specific meeting."""
     meeting_dir = meetings_path / meeting_id
-    meeting = load_meeting(meeting_dir)
+    meeting = load_meeting(meeting_dir, masked=masked)
 
     if not meeting:
         return []
@@ -376,6 +503,14 @@ def format_output(data, output_format: str = "text"):
                 print(f"{speaker}: {stats['segments']} реплик, {stats['words']} слов, {stats['meetings']} встреч")
 
 
+def selected_mode(args) -> str | None:
+    """The mode the flags select, the first of them in this order."""
+    for mode in ("list_speakers", "stats", "list_meetings", "meeting", "speaker", "text"):
+        if getattr(args, mode):
+            return mode
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Search recog meeting transcripts",
@@ -420,23 +555,50 @@ def main():
     to_date = parse_date(args.to_date) if args.to_date else None
     output_format = "json" if args.json else "text"
 
-    # Execute appropriate action
-    if args.list_speakers:
-        data = list_speakers(meetings_path, from_date, to_date)
-    elif args.stats:
-        data = get_stats(meetings_path, from_date, to_date)
-    elif args.list_meetings:
-        data = list_meetings(meetings_path, from_date, to_date)
-    elif args.meeting:
-        data = get_meeting_transcript(meetings_path, args.meeting)
-    elif args.speaker:
-        data = search_by_speaker(meetings_path, args.speaker, from_date, to_date,
-                                 args.text, args.context)
-    elif args.text:
-        data = search_by_text(meetings_path, args.text, from_date, to_date)
-    else:
+    mode = selected_mode(args)
+    if mode is None:
         parser.print_help()
         sys.exit(0)
+
+    try:
+        privacy = privacy_enabled(meetings_path)
+    except PrivacyError as error:
+        print(f"Error: cannot read the Privacy setting {error}", file=sys.stderr)
+        print(
+            "Fix or delete that file by hand: the Recog web UI cannot overwrite a broken one.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if privacy and mode not in PRIVACY_MODES:
+        flag = "--" + mode.replace("_", "-")
+        print(
+            f"Error: {flag} is not available while Recog's Privacy setting is on: "
+            "speakers are shown as speaker_N, numbered in each meeting separately. "
+            "Use --text, --meeting or --list-meetings, or turn Privacy off in the Recog web UI.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if privacy:
+        print(
+            "Privacy is on: speaker names are replaced with speaker_N, "
+            "numbered in each meeting separately.",
+            file=sys.stderr,
+        )
+
+    # Execute appropriate action
+    if mode == "list_speakers":
+        data = list_speakers(meetings_path, from_date, to_date)
+    elif mode == "stats":
+        data = get_stats(meetings_path, from_date, to_date)
+    elif mode == "list_meetings":
+        data = list_meetings(meetings_path, from_date, to_date, masked=privacy)
+    elif mode == "meeting":
+        data = get_meeting_transcript(meetings_path, args.meeting, masked=privacy)
+    elif mode == "speaker":
+        data = search_by_speaker(meetings_path, args.speaker, from_date, to_date,
+                                 args.text, args.context)
+    else:
+        data = search_by_text(meetings_path, args.text, from_date, to_date, masked=privacy)
 
     # Apply limit
     if args.limit and isinstance(data, list):

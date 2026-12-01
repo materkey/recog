@@ -32,6 +32,15 @@ reasoning.
   rules (docs/conference-hosts.md; one with a port, for example) and what
   other integrations need. Run `cargo setup` and `recog service restart`.
 
+- **The `recog-meetings` search skill follows Privacy.** While the Privacy
+  toggle is on, the skill shows speakers and participants as `speaker_N`,
+  numbered in each meeting separately, and refuses `--speaker` and
+  `--list-speakers`, which would tell which number is whom. Before, it gave
+  real names to the Claude Code or Codex session that called it. A copy
+  installed with `npx skills add` does not update itself: run
+  `npx -y skills add materkey/recog@recog-meetings -g -a claude-code codex -y`
+  again. A skill linked to the checkout changes with `git pull`.
+
 ### Changed
 
 - The per-meeting WebSocket `/api/meetings/{id}/watch` checks the page's
