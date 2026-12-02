@@ -363,8 +363,8 @@ The live process runs GigaAM v3 by default on [wavo](https://github.com/vladkens
 a Rust runtime, on the GPU: Metal on macOS, Vulkan on Linux, for every `[asr]
 backend` but `remote`, where it is the gateway's fallback. `cargo setup` reuses the selected model
 from the Hugging Face cache or downloads it with `bin/recog prefetch`. The default
-v3 model is about 274 MB. Set `model = "gigaam-v4"` under `[asr]` to use v4.
-Recog verifies the SHA-256 digest of the 255 MB v4 Q8_0 GGUF before use.
+v3 model is about 274 MB. Set `model = "gigaam-v4"` under `[asr]` to use v4,
+about 255 MB.
 With an empty cache the first start downloads the selected model too.
 
 GigaAM v3 was measured against its PyTorch model (`docs/experiments/2026-11-07-rust-asr-runtimes.md`):

@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use recog_core::install_config::AsrModel;
 use recog_core::py;
 
-use super::gigaam_v4;
 use super::words::words_from_tokens;
 use super::{AsrError, Clip, Transcription};
 use crate::config::SAMPLE_RATE;
@@ -73,33 +72,22 @@ impl WavoEngine {
     }
 
     /// Find the selected model in the Hugging Face cache without downloading.
-    ///
-    /// # Errors
-    /// An I/O error while checking the v4 weights.
-    pub fn cached_path(model: AsrModel) -> Result<Option<PathBuf>, AsrError> {
-        let hub = wavo::hub::Hub::new();
-        match model {
-            AsrModel::V4 => gigaam_v4::cached(hub.root()).map_err(|e| AsrError::Failed(e.to_string())),
-            AsrModel::V3 => Ok(hub.find(model.name())),
-        }
+    #[must_use]
+    pub fn cached_path(model: AsrModel) -> Option<PathBuf> {
+        wavo::hub::Hub::new().find(model.name())
     }
 
     /// Return the selected model's path, calling `on_miss` before fetching missing weights.
     ///
     /// # Errors
-    /// A cache, download or integrity check failure.
+    /// The download's error, as [`AsrError::Failed`].
     pub fn fetch(model: AsrModel, on_miss: impl FnOnce()) -> Result<PathBuf, AsrError> {
-        if let Some(path) = Self::cached_path(model)? {
+        if let Some(path) = Self::cached_path(model) {
             return Ok(path);
         }
         on_miss();
         let hub = wavo::hub::Hub::new().prepare(false);
-        match model {
-            AsrModel::V4 => gigaam_v4::download(hub.root()).map_err(|e| AsrError::Failed(e.to_string())),
-            AsrModel::V3 => {
-                hub.pull(model.name(), |_| std::ops::ControlFlow::Continue(())).map_err(|e| engine_error(&e))
-            }
-        }
+        hub.pull(model.name(), |_| std::ops::ControlFlow::Continue(())).map_err(|e| engine_error(&e))
     }
 
     /// Load the selected model from the cache, downloading it first if needed.

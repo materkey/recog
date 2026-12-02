@@ -22,6 +22,24 @@ reasoning.
   the disk image, Homebrew, apt, pacman or a release archive need nothing:
   the releases and their signatures are unchanged.
 
+### Changed
+
+- **GigaAM v4 comes from wavo's own list of models.** With
+  `model = "gigaam-v4"` under `[asr]`, `cargo setup` downloads v4 once more
+  (255 MB), now from `vladkens/gigaam-v4-e2e-rnnt-gguf`; today that is the
+  same file byte for byte. The old copy,
+  `models--70sh1--gigaam-v4-e2e-rnnt-gguf` in the Hugging Face cache (by
+  default `~/.cache/huggingface/hub`), can then be deleted. v4 is now handled
+  as v3 is: a download takes the repository's latest revision and wavo checks
+  the size of what it downloads, but a file already in the cache is used as
+  it is, without the SHA-256 check Recog made before. If the live log then
+  says the model is not a GGUF file, delete
+  `models--vladkens--gigaam-v4-e2e-rnnt-gguf` from the cache and run
+  `bin/recog prefetch`. v4 now runs on the Zapformer code as merged into
+  wavo: on 300 recordings the text was the same, and in 3-second pieces one
+  word of 300 recordings changed, at the same speed and memory. Run
+  `cargo setup` and `recog service restart`.
+
 ## 2026-12-01
 
 ### Action required

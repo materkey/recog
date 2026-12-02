@@ -41,8 +41,8 @@ sha1 = "0.10.6"
 sha2 = "0.10.9"
 # The remote ASR gateway: the client wavo's hub already brings, without default features.
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
-# wavo PR #120 adds the GigaAM v4 encoder.
-wavo = { git = "https://github.com/vladkens/wavo", rev = "fb472d33f721b52c67eb3811739e7a90fbd94cd6", default-features = false, features = ["hub"] }
+# GigaAM v4 runs on wavo since #120, in no release yet.
+wavo = { git = "https://github.com/vladkens/wavo", rev = "66ac7900700651bcd841336307b4431ef883ffc0", default-features = false, features = ["hub"] }
 
 # The device list of `--list-devices` and `--mic-device`: CoreAudio, nothing opened.
 [target.'cfg(target_os = "macos")'.dependencies]

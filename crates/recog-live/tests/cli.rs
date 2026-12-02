@@ -328,43 +328,26 @@ fn no_cached_model_and_no_hub_when_prefetching_then_the_download_fails_with_stat
 }
 
 #[test]
-fn corrupt_download_when_prefetching_v4_then_no_model_is_published() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
-
+fn v4_selected_when_prefetching_then_its_file_in_wavos_cache_is_used_offline() {
+    // given
     let sandbox = Sandbox::new();
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = format!("http://{}", server.local_addr().unwrap());
-    let reply = std::thread::spawn(move || {
-        let (mut client, _) = server.accept().unwrap();
-        let mut request = BufReader::new(&client).lines();
-        let method = request.next().unwrap().unwrap();
-        for line in request {
-            if line.unwrap().is_empty() {
-                break;
-            }
-        }
-        client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nwrong").unwrap();
-        method
-    });
-
+    let cache = sandbox.path("hf-hub");
+    let snapshot = cache.join("models--vladkens--gigaam-v4-e2e-rnnt-gguf/snapshots/0123abc");
+    std::fs::create_dir_all(&snapshot).unwrap();
+    let model = snapshot.join("gigaam-v4-e2e-rnnt-Q8_0.gguf");
+    std::fs::write(&model, "stand-in").unwrap();
+    // when
     let output = sandbox
         .command(&["prefetch"])
         .env("RECOG_ASR_MODEL", "gigaam-v4")
-        .env("HF_HOME", sandbox.path("hf"))
-        .env("HF_ENDPOINT", endpoint)
+        .env("HF_HUB_CACHE", &cache)
+        .env("HF_ENDPOINT", "http://127.0.0.1:9")
         .output()
         .unwrap();
-    let repo = "70sh1/gigaam-v4-e2e-rnnt-gguf";
-    let revision = "2a312d783963ca3433768281faea00cdcf2569c5";
-    let file = "gigaam-v4-e2e-rnnt-Q8_0.gguf";
-    assert_eq!(reply.join().unwrap(), format!("GET /{repo}/resolve/{revision}/{file} HTTP/1.1"));
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("expected 255076352 bytes with SHA-256"));
-    let cache = sandbox.path("hf/hub/models--70sh1--gigaam-v4-e2e-rnnt-gguf");
-    assert!(!cache.join("snapshots").exists());
-    assert_eq!(std::fs::read_dir(cache.join("blobs")).unwrap().count(), 0);
+    // then
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{}\n", model.display()));
+    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 #[test]
