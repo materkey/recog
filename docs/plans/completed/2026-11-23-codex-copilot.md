@@ -7,7 +7,7 @@ Copilot tab, runs only as Claude Code (`claude --agent copilot-session` in tmux,
 events pushed over Claude Code's MCP channels). A user whose Claude subscription
 has ended and who keeps only Codex (a ChatGPT subscription) has no Copilot at
 all, while titles, summaries and meeting questions already fall back to Codex
-(commit d0c95a4c).
+(commit cda7240f).
 
 This plan adds a second Copilot harness: a small recog program that runs Codex's
 `app-server` and turns Copilot events into Codex turns. The supervisor, tmux

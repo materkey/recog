@@ -7,6 +7,21 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-02
+
+### Action required
+
+- **A checkout has to follow the rewritten history once.** The history of
+  `main` and the release tags were rewritten on 2026-12-02: the code is the
+  same, the commit hashes are not. In a clone made before that, `git pull` and
+  `recog update` stop with "Not possible to fast-forward". With your own
+  changes committed or stashed, run
+  `git fetch origin --tags --force && git reset --hard origin/main`, then
+  `cargo setup` as usual; a branch of your own moves with
+  `git rebase --onto origin/main <its old base> <branch>`. Installations from
+  the disk image, Homebrew, apt, pacman or a release archive need nothing:
+  the releases and their signatures are unchanged.
+
 ## 2026-12-01
 
 ### Action required
@@ -679,7 +694,7 @@ reasoning.
 ### Action required
 
 - **One installation config, `~/.config/recog/config.toml`**
-  ([docs/configuration.md](docs/configuration.md); `990fdb7`, `ade4dbe`).
+  ([docs/configuration.md](docs/configuration.md); `4f793bc`, `c3a3381`).
   Copy [`deploy/config.example.toml`](deploy/config.example.toml) there and
   move into it:
   - conference hosts and aliases from `.local/conference-hosts.json`
@@ -696,16 +711,16 @@ reasoning.
   `.env` and the process environment still override the file; a setting with
   a different value in both places is reported at every start
   (`recog: … overrides … of config.toml`). `.env` keeps secrets.
-- **Importer source names are no longer built into the web UI** (`c125a01`,
-  `ec4c87a`). Limitless, KTalk Export and Zoom Export show their raw source
+- **Importer source names are no longer built into the web UI** (`f085c81`,
+  `3d9cf42`). Limitless, KTalk Export and Zoom Export show their raw source
   name until named in `[sources.labels]`, e.g. `limitless = "Limitless"`.
   `RECOG_SOURCE_LABELS`, which existed for part of that day, is gone.
-- **A malformed setting stops startup**, naming the variable (`3ee76f6`):
+- **A malformed setting stops startup**, naming the variable (`dca7d7c`):
   `RECOG_TORCH_THREADS` that is not a positive integer (was ignored), a flag
   outside `1/0`, `true/false`, `yes/no`, `on/off` (an unknown word used to
   turn `RECOG_COPILOT_AUTOSPAWN` on), a number that does not parse. Check the
   output of `./recog-service.sh restart`.
-- **The extension build needs Python 3.11 or newer** (`990fdb7`): it asks
+- **The extension build needs Python 3.11 or newer** (`4f793bc`): it asks
   `python -m recog.install_config` for the conference hosts, using
   `RECOG_PYTHON`, else `venv-gigaam/bin/python`, else `python3`.
 - After pulling: `./recog-service.sh restart`, and
@@ -716,7 +731,7 @@ reasoning.
 ### Changed
 
 - `RECOG_ZOOM_APP=true` enables the Zoom application source; only `1` did.
-- `scripts/backup-data.sh` also saves `config.toml` (`b898bb4`).
+- `scripts/backup-data.sh` also saves `config.toml` (`232162e`).
 
 ### Development
 
@@ -731,7 +746,7 @@ reasoning.
 
 ### Action required
 
-- **macOS: the live service runs under `Recog.app`** (`a9e95fa`), so Screen
+- **macOS: the live service runs under `Recog.app`** (`bd0693f`), so Screen
   Recording and the microphone belong to "Recog" and survive Homebrew Python
   upgrades. Run `./setup.sh` (it builds the bundle), then
   `./recog-service.sh install` and `./recog-service.sh restart`, and allow
@@ -742,14 +757,14 @@ reasoning.
 
 ### Action required
 
-- **Personal data moved out of the checkout** to `~/.recog` (`c54af8b`).
+- **Personal data moved out of the checkout** to `~/.recog` (`f7c6c5e`).
   An existing install keeps its data in the checkout, with a warning, until
   migrated: stop the services, run `scripts/migrate-data.py` (dry run), then
   `--apply`, `./recog-service.sh install` and `./recog-service.sh restart`
   (CLAUDE.md, "Data directory").
-- **Repository layout reorganized** (`f65bccb`): re-render and restart the
+- **Repository layout reorganized** (`d156407`): re-render and restart the
   services ([docs/repository-layout.md](docs/repository-layout.md#updating-an-existing-checkout)).
-- **Conference hosts are installation settings** (`d9dc137`): a Jitsi or
+- **Conference hosts are installation settings** (`3f7c626`): a Jitsi or
   Element server other than the built-in ones must be configured locally
   ([docs/conference-hosts.md](docs/conference-hosts.md)) and the extension
   rebuilt. Chrome loads the built extension from `browser-extension/dist/`;
