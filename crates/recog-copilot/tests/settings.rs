@@ -187,6 +187,49 @@ fn own_claude_directory_when_settings_load_then_the_named_one_or_the_default_and
     assert!(named.session_env.contains(&("CLAUDE_CONFIG_DIR".to_owned(), "/profiles/work".to_owned())));
 }
 
+#[test]
+fn unrestricted_claude_when_settings_load_then_only_where_the_installation_asks_for_it() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    // when
+    let default = config::load(dir.path(), env(dir.path(), &[])).unwrap();
+    let asked = config::load(dir.path(), env(dir.path(), &[("RECOG_COPILOT_CLAUDE_UNRESTRICTED", "1")])).unwrap();
+    // then
+    assert!(!default.claude_unrestricted);
+    assert!(asked.claude_unrestricted);
+}
+
+#[test]
+fn unrestricted_claude_asked_through_the_checkout_dotenv_when_settings_load_then_it_is_ignored() {
+    // given: the variable itself in `.env`, set and then mistyped
+    let dir = tempfile::tempdir().unwrap();
+    for value in ["1", "yes please"] {
+        let lines = format!("RECOG_COPILOT_CLAUDE_UNRESTRICTED={value}\nRECOG_COPILOT_GRACE_S=7\n");
+        std::fs::write(dir.path().join(".env"), lines).unwrap();
+        // when
+        let settings = config::load(dir.path(), env(dir.path(), &[])).unwrap();
+        // then: the limits stay and the other settings of the file still apply
+        assert!(!settings.claude_unrestricted, "{value}");
+        assert!((settings.grace_s - 7.0).abs() < f64::EPSILON);
+    }
+
+    // given: `.env` pointing at a configuration file that asks for it
+    let other = dir.path().join("other.toml");
+    std::fs::write(&other, "[copilot]\nclaude_unrestricted = true\n").unwrap();
+    std::fs::write(dir.path().join(".env"), format!("RECOG_CONFIG_FILE={}\n", other.display())).unwrap();
+    let home = ("HOME".to_owned(), dir.path().join("home").display().to_string());
+    // when
+    let through_dotenv = config::load(dir.path(), Env::from_pairs(vec![home.clone()])).unwrap();
+    let named_by_the_service = config::load(
+        dir.path(),
+        Env::from_pairs(vec![home, ("RECOG_CONFIG_FILE".to_owned(), other.display().to_string())]),
+    )
+    .unwrap();
+    // then: only the file the service's own environment names counts
+    assert!(!through_dotenv.claude_unrestricted);
+    assert!(named_by_the_service.claude_unrestricted);
+}
+
 /// A Copilot task with the shipped provider order and Codex settings.
 fn task(enabled: bool, model: &str, effort: &str) -> CopilotTask {
     CopilotTask {

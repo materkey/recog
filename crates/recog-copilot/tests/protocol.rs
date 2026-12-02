@@ -406,6 +406,25 @@ async fn claude_code_older_than_the_limits_need_when_a_session_is_spawned_then_c
 }
 
 #[tokio::test]
+async fn unrestricted_claude_when_a_session_is_spawned_then_it_is_an_ordinary_claude_code_session() {
+    // given: `[copilot] claude_unrestricted = true` of the installation, and a Claude
+    // Code older than the limiting flags need beside Codex
+    let mut rig = Rig::new(Implementation::Rust).await;
+    rig.install_claude_and_codex("2.1.100");
+    rig.start(&[("RECOG_COPILOT_AUTOSPAWN", "0"), ("RECOG_COPILOT_CLAUDE_UNRESTRICTED", "1")]);
+    let mut bridge = rig.connection().await;
+    assert_eq!(bridge.next().await, hello(Value::Null));
+    // when
+    bridge.send(json!({"type": "copilot_spawn_request", "request_id": "r1"}));
+    rig.wait_calls("new-session", 1).await;
+    // then: no limiting argument, and the log says what the session starts with
+    let command = &rig.verb_calls("new-session")[0][9];
+    assert!(command.starts_with("claude --agent copilot-session --model claude-opus-5-5 "), "{command}");
+    assert!(!command.contains("--tools") && !command.contains("--setting-sources"), "{command}");
+    assert!(rig.log().contains("RECOG_COPILOT_CLAUDE_UNRESTRICTED is on"), "{}", rig.log());
+}
+
+#[tokio::test]
 async fn bridge_restart_mid_meeting_reconnects_with_the_meeting_and_keeps_the_session() {
     both(bridge_restart).await;
 }

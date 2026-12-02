@@ -80,8 +80,13 @@ fn run(args: Args) -> Result<(), String> {
 /// Claude Code in this terminal, as a session would run it; returns only on failure.
 fn foreground(repo_root: &Path, settings: config::Settings) -> String {
     let ai = AiSettingsFile::new(&settings.data_dir, settings.legacy);
-    tmux::install_limits(repo_root, &settings.data_dir, &settings.claude_home)
-        .and_then(|limits| tmux::claude_arguments(&ai, &settings.mcp_url, &limits))
+    let limits = if settings.claude_unrestricted {
+        Ok(None)
+    } else {
+        tmux::install_limits(repo_root, &settings.data_dir, &settings.claude_home).map(Some)
+    };
+    limits
+        .and_then(|limits| tmux::claude_arguments(&ai, &settings.mcp_url, limits.as_ref()))
         .map_or_else(|error| error.to_string(), |argv| exec_claude(repo_root, &argv, &settings.from_dotenv))
 }
 
@@ -113,8 +118,12 @@ fn build(bridge_url: &str, repo_root: &Path, settings: &config::Settings) -> Rc<
     let mut runner = TmuxRunner::new(process, ai_settings.clone(), repo_root, &settings.mcp_url);
     runner.use_systemd_run = tmux::linux_session_manager();
     runner.session_env = settings.session_env.clone();
-    let (root, data_dir, claude_home) = (repo_root.to_owned(), settings.data_dir.clone(), settings.claude_home.clone());
-    runner.claude_limits = Box::new(move || tmux::install_limits(&root, &data_dir, &claude_home));
+    runner.limit_claude_as_installed(
+        settings.claude_unrestricted,
+        repo_root,
+        &settings.data_dir,
+        &settings.claude_home,
+    );
     let supervisor =
         Supervisor::new(bridge_url, Rc::new(runner), ai_settings, settings.autospawn, Tunables::new(settings.grace_s));
     if !supervisor.autospawn {

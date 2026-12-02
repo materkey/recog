@@ -272,6 +272,10 @@ section!(
         autospawn: bool = ("RECOG_COPILOT_AUTOSPAWN", Flag, true),
         grace_s: f64 = ("RECOG_COPILOT_GRACE_S", Number, 90.0),
         mcp_url: String = ("RECOG_COPILOT_MCP_URL", Text, "http://127.0.0.1:8767/mcp".into()),
+        /// Starts the Copilot's Claude session as an ordinary Claude Code session, with
+        /// every tool and the person's own settings, instead of one that can only read
+        /// the checkout.
+        claude_unrestricted: bool = ("RECOG_COPILOT_CLAUDE_UNRESTRICTED", Flag, false),
         /// No effect: the supervisor and the channel are recog-copilot's binaries.
         runtime: String = ("RECOG_COPILOT_RUNTIME", Text, "rust".into()),
     }
@@ -864,15 +868,29 @@ pub fn load_dotenv(env_path: &Path, environ: &mut Environ) {
     }
 }
 
+/// Settings the repository's `.env` does not set, whatever it holds for them: only
+/// `config.toml` and the process's own environment do. The Copilot's supervisor reads
+/// this one without a `config.toml` that `.env` names either.
+const NOT_FROM_DOTENV: [&str; 1] = ["RECOG_COPILOT_CLAUDE_UNRESTRICTED"];
+
 /// The installation settings as recog's processes get them: the repository's `.env`
-/// into `environ` (unset variables only), then the file, then the environment over
-/// it. Notices (the legacy file, file values the environment overrides) go to `warn`
-/// with Python's wording.
+/// into `environ` (unset variables only, and none of [`NOT_FROM_DOTENV`]), then the
+/// file, then the environment over it. Notices (the legacy file, file values the
+/// environment overrides) go to `warn` with Python's wording.
 ///
 /// # Errors
 /// A malformed file or environment value, as Python's import would raise it.
 pub fn load(repo_root: &Path, environ: &mut Environ, warn: &mut dyn FnMut(String)) -> Result<InstallConfig, String> {
+    let own = NOT_FROM_DOTENV.map(|variable| environ.contains_key(variable));
     load_dotenv(&repo_root.join(".env"), environ);
+    for (variable, own) in NOT_FROM_DOTENV.into_iter().zip(own) {
+        if !own && environ.remove(variable).is_some() {
+            let key = setting_key(variable).unwrap_or_default();
+            warn(format!(
+                "recog: {variable} in .env is ignored; set {key} in config.toml or in the service's environment"
+            ));
+        }
+    }
     let config = load_install_config(&config_path(repo_root, environ), &legacy_hosts_path(repo_root, environ), warn)?;
     let (config, overridden) = with_environment(&config, environ)?;
     for variable in overridden {

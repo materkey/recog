@@ -60,6 +60,16 @@ reasoning.
     `OTEL_LOG_TOOL_DETAILS`.
   - Where an organization's policy sets `allowManagedPermissionRulesOnly`,
     that policy has to allow the `mcp__copilot` tools itself.
+  - To start the session as before, as an ordinary Claude Code session
+    with every tool and your own Claude Code settings on any version of
+    Claude Code, set `claude_unrestricted = true` under `[copilot]` in
+    `~/.config/recog/config.toml` (`RECOG_COPILOT_CLAUDE_UNRESTRICTED=1`)
+    and stop and start the supervisor as below. What is said and written
+    in a meeting then reaches a session that can run commands under your
+    permission mode, and a script of a conference page can send the
+    Copilot a chat message it cannot tell from yours. The supervisor's log
+    says so at every start; the web UI cannot change this setting, and a
+    line in the checkout's `.env` does not set it.
   - After `git pull`: `cargo setup --no-extension`, then
     `recog service stop copilot-supervisor` and
     `recog service start copilot-supervisor`. The stop also ends a Copilot

@@ -156,7 +156,9 @@ fn setting_keys_when_naming_a_variable_then_its_table_and_key_are_given() {
     assert_eq!(setting_key("NOT_A_SETTING"), None);
     assert_eq!(setting_key("RECOG_INSTALL_RUNTIME").as_deref(), Some("[install] runtime"));
     assert_eq!(setting_key("CODEX_MODEL").as_deref(), Some("[ai] codex_model"));
-    assert_eq!(all_settings().count(), 30);
+    let unrestricted = setting_key("RECOG_COPILOT_CLAUDE_UNRESTRICTED");
+    assert_eq!(unrestricted.as_deref(), Some("[copilot] claude_unrestricted"));
+    assert_eq!(all_settings().count(), 31);
 }
 
 #[test]
@@ -359,6 +361,39 @@ fn a_file_value_the_environment_changes_when_loading_then_a_notice_names_both() 
             "recog: RECOG_ASR_REMOTE_MODEL from the environment or .env overrides [asr] remote_model of config.toml; keep only one of them"
         ]
     );
+}
+
+#[test]
+fn a_setting_the_env_file_does_not_set_when_loading_then_its_line_there_is_ignored_and_named() {
+    // given: a value that would stop startup anywhere else
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".env"), "RECOG_COPILOT_CLAUDE_UNRESTRICTED=yes please\nRECOG_COPILOT_GRACE_S=7\n")
+        .unwrap();
+    let files = [
+        ("RECOG_CONFIG_FILE", "/nonexistent/recog/config.toml"),
+        ("RECOG_CONFERENCE_HOSTS_FILE", "/nonexistent/conference-hosts.json"),
+    ];
+    let mut from_file = environ(&files);
+    let mut own = environ(&files);
+    own.insert("RECOG_COPILOT_CLAUDE_UNRESTRICTED".to_owned(), "1".to_owned());
+    let (mut ignored, mut kept) = (Vec::new(), Vec::new());
+    // when
+    let through_env_file = load(dir.path(), &mut from_file, &mut |w| ignored.push(w)).unwrap();
+    let through_own_environment = load(dir.path(), &mut own, &mut |w| kept.push(w)).unwrap();
+    // then: the line is dropped with a notice, the rest of the file applies
+    assert!(!through_env_file.copilot.claude_unrestricted);
+    assert!((through_env_file.copilot.grace_s - 7.0).abs() < f64::EPSILON);
+    assert!(!from_file.contains_key("RECOG_COPILOT_CLAUDE_UNRESTRICTED"));
+    assert_eq!(
+        ignored,
+        vec![
+            "recog: RECOG_COPILOT_CLAUDE_UNRESTRICTED in .env is ignored; set [copilot] claude_unrestricted in \
+             config.toml or in the service's environment"
+        ]
+    );
+    // and the process's own value stands, with nothing to say
+    assert!(through_own_environment.copilot.claude_unrestricted);
+    assert_eq!(kept, Vec::<String>::new());
 }
 
 #[test]

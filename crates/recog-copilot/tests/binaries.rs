@@ -31,6 +31,7 @@ fn command(binary: &str, dir: &Path) -> Command {
         .env_remove("RECOG_COPILOT_AUTOSPAWN")
         .env_remove("RECOG_COPILOT_GRACE_S")
         .env_remove("RECOG_COPILOT_MCP_URL")
+        .env_remove("RECOG_COPILOT_CLAUDE_UNRESTRICTED")
         .stdin(Stdio::null());
     command
 }
@@ -250,6 +251,30 @@ fn outdated_claude_code_when_the_foreground_copilot_is_started_then_it_is_named_
     assert_ne!(output.status.code(), Some(17));
     assert!(text(&output.stderr).contains("Claude Code 2.1.100 is older than 2.1.314"), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "");
+}
+
+#[test]
+fn unrestricted_claude_when_the_foreground_copilot_is_started_then_an_ordinary_session_of_any_claude_code() {
+    // given: a Claude Code older than the limiting flags need
+    let dir = tempfile::tempdir().unwrap();
+    fake_claude(dir.path(), "2.1.100");
+    let data = dir.path().join("data");
+    common::pre_change_settings(&data);
+    // when
+    let output = command(SUPERVISOR, dir.path())
+        .env("PATH", dir.path())
+        .env("CLAUDE_CONFIG_DIR", dir.path().join("claude-home"))
+        .env("RECOG_COPILOT_CLAUDE_UNRESTRICTED", "1")
+        .args(["foreground", "--repo-root"])
+        .arg(dir.path().join("repo"))
+        .output()
+        .unwrap();
+    // then: no limiting argument, and no settings file written for the session
+    assert_eq!(output.status.code(), Some(17), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    assert!(stdout.contains("--model\nclaude-opus-5-5\n--strict-mcp-config\n--mcp-config\n"), "{stdout}");
+    assert!(!stdout.contains("--tools") && !stdout.contains("--setting-sources"), "{stdout}");
+    assert!(!data.join("copilot/claude-settings.json").exists());
 }
 
 fn free_port() -> u16 {

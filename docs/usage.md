@@ -315,7 +315,8 @@ authentication. After moving or installing a CLI in a new directory, rerun
 
 Copilot runs on the first provider of its scenario in **Settings → Промпты и
 модели** whose CLI is installed: Claude Code by default, Codex when Claude Code
-is missing or older than 2.1.314. On Claude Code the session has the reading
+is missing or, unless `claude_unrestricted` is set (below), older than 2.1.314.
+On Claude Code the session has the reading
 tools and the Copilot channel's tools and asks for no approvals: a call that
 would have asked is refused. It reads the checkout; closed to it are `.env`,
 `.local/`, `CLAUDE.local.md`, the checkout's `.claude/settings*.json`,
@@ -335,6 +336,20 @@ session; both files can still turn telemetry off for it (`none` for an
 and `OTEL_LOG_TOOL_DETAILS`). Where an
 organization's policy sets `allowManagedPermissionRulesOnly`, that policy has
 to allow the `mcp__copilot` tools itself.
+
+To start the session as an ordinary Claude Code session instead, with every
+tool and your own Claude Code settings, set `claude_unrestricted = true` under
+`[copilot]` in `~/.config/recog/config.toml`, then run
+`recog service stop copilot-supervisor` and
+`recog service start copilot-supervisor`. The Copilot can then change files,
+run commands and read other directories when you ask it to. Two things can
+pass for your request: a sentence of the meeting that the model takes for
+one, and a chat message sent by a script of the conference page, which the
+Copilot cannot tell from one you typed. With `bypassPermissions` as your
+default mode nothing asks you first. Only `config.toml` and the service's
+environment set this: the web UI cannot change it, a line in the checkout's
+`.env` is ignored with a notice in the log, and the supervisor's log says at
+every start that the session is unrestricted.
 
 On Codex the tmux session runs `recog-copilot-codex`, which drives
 `codex app-server` with its own `CODEX_HOME` under `<data dir>/copilot/`: its
@@ -448,8 +463,8 @@ still overrides it. The ones you are most likely to touch:
   asked for.
 - `RECOG_ASR_BACKEND`, `RECOG_ASR_REMOTE_URL` — see [Remote ASR](#remote-asr) and
   [ASR on wavo](#asr-on-wavo).
-- `RECOG_COPILOT_AUTOSPAWN`, `RECOG_COPILOT_GRACE_S`, `RECOG_COPILOT_MCP_URL` —
-  see [Copilot](#copilot).
+- `RECOG_COPILOT_AUTOSPAWN`, `RECOG_COPILOT_GRACE_S`, `RECOG_COPILOT_MCP_URL`,
+  `RECOG_COPILOT_CLAUDE_UNRESTRICTED` — see [Copilot](#copilot).
 - `CLAUDE_MODEL` and `CODEX_MODEL` (`[ai] claude_model` and `codex_model` of
   `config.toml`) — the installation's models, used when no corresponding AI
   settings override has been saved.

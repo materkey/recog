@@ -140,8 +140,13 @@ pub use recog_core::paths::which;
 const DISABLED: &str = "Copilot выключен в настройках.";
 
 /// Whether a provider's CLI is installed, where recog-ai looks for it (PATH,
-/// `~/.local/bin`, Homebrew, nvm); a Claude Code too old for the session's limits
-/// counts as missing, so the Copilot's order goes on to the next provider.
+/// `~/.local/bin`, Homebrew, nvm).
+pub fn cli_found(name: &str) -> bool {
+    recog_ai::provider::resolve_cli(name, &recog_ai::provider::CliEnv::from_process()).is_ok()
+}
+
+/// [`cli_found`], where a Claude Code too old for the session's limits counts as
+/// missing, so the Copilot's order goes on to the next provider.
 pub fn cli_installed(name: &str) -> bool {
     recog_ai::provider::resolve_cli(name, &recog_ai::provider::CliEnv::from_process())
         .is_ok_and(|cli| name != "claude" || outdated_version_of_file(&cli).is_none())
@@ -467,10 +472,14 @@ fn write_private(dir: &Path, settings: &Json) -> Result<PathBuf, Error> {
 /// `--no-chrome` keeps out the tools that drive their browser, which Claude Code
 /// connects by itself where Claude in Chrome is set up. The checkout's own
 /// `.claude/settings.json` still applies: it can add hooks, and widen what is read.
+///
+/// Without `limits` (`[copilot] claude_unrestricted = true`) the session starts as it did
+/// before it had any: with every tool of Claude Code and the person's own settings,
+/// their permission mode among them.
 pub fn claude_arguments(
     settings: &dyn CopilotSettings,
     url: &str,
-    limits: &ClaudeLimits,
+    limits: Option<&ClaudeLimits>,
 ) -> Result<Vec<String>, Error> {
     let mcp_config = py::json_dumps(&json!({"mcpServers": {"copilot": {"type": "http", "url": url}}}));
     let task = settings.resolve().map_err(Error)?;
@@ -481,10 +490,23 @@ pub fn claude_arguments(
     if !task.claude_effort.is_empty() {
         args.extend(["--effort".to_owned(), task.claude_effort]);
     }
-    args.extend(
+    args.extend(limits.map(limit_arguments).unwrap_or_default());
+    args.extend([
+        "--strict-mcp-config".to_owned(),
+        "--mcp-config".into(),
+        mcp_config,
+        "--dangerously-load-development-channels".into(),
+        "server:copilot".into(),
+    ]);
+    Ok(args)
+}
+
+/// The arguments that limit the session.
+fn limit_arguments(limits: &ClaudeLimits) -> Vec<String> {
+    let mut args: Vec<String> =
         ["--tools", CLAUDE_TOOLS, "--permission-mode", "dontAsk", "--allowedTools", CLAUDE_ALLOWED_TOOLS]
-            .map(str::to_owned),
-    );
+            .map(str::to_owned)
+            .into();
     args.push("--disallowedTools".to_owned());
     args.extend(CLAUDE_DENIED_READS.map(str::to_owned));
     args.extend(limits.denied_reads.iter().cloned());
@@ -492,15 +514,8 @@ pub fn claude_arguments(
     if let Some(file) = &limits.settings {
         args.extend(["--settings".to_owned(), file.display().to_string()]);
     }
-    args.extend([
-        "--no-chrome".to_owned(),
-        "--strict-mcp-config".into(),
-        "--mcp-config".into(),
-        mcp_config,
-        "--dangerously-load-development-channels".into(),
-        "server:copilot".into(),
-    ]);
-    Ok(args)
+    args.push("--no-chrome".to_owned());
+    args
 }
 
 /// The tmux driver; every verb targets the current session's name.
@@ -525,8 +540,8 @@ pub struct TmuxRunner<C: CommandRunner> {
     /// Whether tmux is on PATH (tests replace it).
     pub tmux_installed: Box<dyn Fn() -> bool>,
     /// What the installation adds to the Claude session's limits ([`install_limits`];
-    /// nothing until the supervisor sets it).
-    pub claude_limits: Box<dyn Fn() -> Result<ClaudeLimits, Error>>,
+    /// nothing until the supervisor sets it). `None` after [`Self::unlimit_claude`].
+    pub claude_limits: Option<Box<dyn Fn() -> Result<ClaudeLimits, Error>>>,
 }
 
 impl<C: CommandRunner> TmuxRunner<C> {
@@ -548,8 +563,39 @@ impl<C: CommandRunner> TmuxRunner<C> {
             unit_poll: SYSTEMD_UNIT_POLL,
             cli_installed: Box::new(cli_installed),
             tmux_installed: Box::new(|| which("tmux").is_some()),
-            claude_limits: Box::new(|| Ok(ClaudeLimits::default())),
+            claude_limits: Some(Box::new(|| Ok(ClaudeLimits::default()))),
         }
+    }
+
+    /// Starts the Claude session without limits (`[copilot] claude_unrestricted = true`),
+    /// as an ordinary Claude Code session in the checkout. Any Claude Code will do
+    /// then: the oldest version is that of the limiting flags.
+    pub fn unlimit_claude(&mut self) {
+        self.claude_limits = None;
+        self.cli_installed = Box::new(cli_found);
+    }
+
+    /// Gives the Claude session the limits of the installation, taken at each start
+    /// ([`install_limits`]), or, when the installation runs it `unrestricted`, none at all,
+    /// which the log then says.
+    pub fn limit_claude_as_installed(
+        &mut self,
+        unrestricted: bool,
+        repo_root: &Path,
+        data_dir: &Path,
+        claude_home: &Path,
+    ) {
+        if unrestricted {
+            self.unlimit_claude();
+            log::line(&format!(
+                "{} RECOG_COPILOT_CLAUDE_UNRESTRICTED is on — the Claude session starts with every tool of Claude \
+                 Code and your own Claude Code settings",
+                log::SUPERVISOR_PREFIX
+            ));
+            return;
+        }
+        let (root, data_dir, home) = (repo_root.to_owned(), data_dir.to_owned(), claude_home.to_owned());
+        self.claude_limits = Some(Box::new(move || install_limits(&root, &data_dir, &home)));
     }
 
     /// Binds the runner to another default session name (the constructor argument of
@@ -651,8 +697,8 @@ impl<C: CommandRunner> TmuxRunner<C> {
     /// the built-ins `claude_arguments` leaves it; the dev-channels flag lets the
     /// daemon's pushes reach the TUI.
     pub fn build_claude_command(&self) -> Result<String, Error> {
-        let limits = (self.claude_limits)()?;
-        Ok(py::shlex_join(&claude_arguments(self.settings.as_ref(), &self.mcp_url, &limits)?))
+        let limits = self.claude_limits.as_ref().map(|limits| limits()).transpose()?;
+        Ok(py::shlex_join(&claude_arguments(self.settings.as_ref(), &self.mcp_url, limits.as_ref())?))
     }
 
     /// The session's program: the first provider of the Copilot's order whose CLI is
@@ -818,7 +864,11 @@ impl<C: CommandRunner> Runner for TmuxRunner<C> {
         if task.providers.iter().any(|provider| (self.cli_installed)(provider)) {
             return None;
         }
-        Some("Claude Code 2.1.314 or newer, or Codex,")
+        Some(if self.claude_limits.is_some() {
+            "Claude Code 2.1.314 or newer, or Codex,"
+        } else {
+            "Claude Code or Codex"
+        })
     }
 
     async fn launch_outdated(&self) -> Result<bool, Error> {

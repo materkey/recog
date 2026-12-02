@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -121,15 +122,60 @@ const CHECKOUT_PRIVATE: [&str; 5] = [
 ];
 
 #[test]
+fn unrestricted_claude_when_the_command_is_built_then_it_is_the_one_of_an_ordinary_claude_code_session() {
+    // given: `[copilot] claude_unrestricted = true`
+    let mut runner = tmux_runner(FakeTmux::default());
+    let capture = log::Capture::start();
+    runner.limit_claude_as_installed(true, Path::new("/repo"), Path::new("/data"), Path::new("/home/me/.claude"));
+    // when
+    let tokens = split(&runner.build_claude_command().unwrap());
+    // then: every tool of Claude Code and the person's own settings, as before the
+    // session had limits
+    let mcp = r#"{"mcpServers": {"copilot": {"type": "http", "url": "http://127.0.0.1:8767/mcp"}}}"#;
+    let expected = [
+        "claude",
+        "--agent",
+        "copilot-session",
+        "--model",
+        "claude-opus-5-5",
+        "--strict-mcp-config",
+        "--mcp-config",
+        mcp,
+        "--dangerously-load-development-channels",
+        "server:copilot",
+    ];
+    assert_eq!(tokens, expected);
+    // and the log says so
+    assert!(capture.text().contains("RECOG_COPILOT_CLAUDE_UNRESTRICTED is on"), "{}", capture.text());
+    // and no Claude Code is too old for it
+    runner.cli_installed = Box::new(|_| false);
+    assert_eq!(runner.missing_tool(), Some("Claude Code or Codex"));
+}
+
+#[test]
+fn installation_without_unrestricted_claude_when_the_runner_is_set_up_then_the_session_has_limits() {
+    // given: a runner that had none
+    let mut runner = tmux_runner(FakeTmux::default());
+    runner.unlimit_claude();
+    let capture = log::Capture::start();
+    // when
+    runner.limit_claude_as_installed(false, Path::new("/repo"), Path::new("/data"), Path::new("/home/me/.claude"));
+    // then: the session needs a Claude Code new enough for them, and the log is silent
+    runner.cli_installed = Box::new(|_| false);
+    assert_eq!(runner.missing_tool(), Some("Claude Code 2.1.314 or newer, or Codex,"));
+    assert_eq!(capture.text(), "");
+}
+
+#[test]
 fn installation_limits_when_the_command_is_built_then_its_data_is_closed_and_its_settings_are_passed() {
     // given
     let mut runner = tmux_runner(FakeTmux::default());
-    runner.claude_limits = Box::new(|| {
+    runner.claude_limits = Some(Box::new(|| {
         Ok(ClaudeLimits {
             denied_reads: vec!["Read(//home/me/my data/**)".to_owned()],
             settings: Some("/home/me/my data/copilot/claude-settings.json".into()),
         })
-    });
+    }));
     // when
     let tokens = split(&runner.build_claude_command().unwrap());
     // then: a path with a space stays one rule and one argument
@@ -144,7 +190,7 @@ fn installation_limits_when_the_command_is_built_then_its_data_is_closed_and_its
 fn unusable_installation_when_the_command_is_built_then_its_reason_and_no_command() {
     // given: e.g. a Claude Code too old for the limits
     let mut runner = tmux_runner(FakeTmux::default());
-    runner.claude_limits = Box::new(|| Err(Error("Claude Code 2.1.100 is older".to_owned())));
+    runner.claude_limits = Some(Box::new(|| Err(Error("Claude Code 2.1.100 is older".to_owned()))));
     // when
     let error = runner.build_command().unwrap_err();
     // then

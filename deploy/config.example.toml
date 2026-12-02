@@ -90,6 +90,14 @@
 # grace_s = 90
 # RECOG_COPILOT_MCP_URL: the copilot_channel MCP daemon the session uses.
 # mcp_url = "http://127.0.0.1:8767/mcp"
+# RECOG_COPILOT_CLAUDE_UNRESTRICTED: by default the Copilot's Claude session
+# can only read the checkout. true starts it as an ordinary Claude Code
+# session, with every tool and your own Claude Code settings: what is said
+# and written in a meeting then reaches a session that can run commands
+# under your permission mode, and a script of a conference page can send
+# it a chat message it cannot tell from yours. Unlike the other settings,
+# this one is not read from the checkout's .env.
+# claude_unrestricted = false
 # RECOG_COPILOT_RUNTIME: no effect, the supervisor and the channel are always
 # bin/recog-copilot-*; still accepted from older configurations.
 # runtime = "rust"
