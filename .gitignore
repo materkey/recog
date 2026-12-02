@@ -92,3 +92,6 @@ _bmad/
 target/
 # The installed programs of an installation without Python (setup.sh)
 /bin/
+
+# Riptide artifacts (cloud-synced)
+.humanlayer/tasks/
