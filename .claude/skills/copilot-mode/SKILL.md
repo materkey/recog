@@ -121,11 +121,13 @@ send_copilot_message(
 - **Cross-meeting replies.** If you generated a reply for meeting A and meeting B started before you sent — the bridge will drop it. `set_copilot_status(error, "stale meeting")` is the polite form.
 - **Multiple in-flight chats.** The Copilot tab now allows the user to send another message before you finish the previous one. Each carries its own `request_id` — process them serially or interleaved, but always echo the right id in each reply.
 
-## When NOT to be in copilot mode
+## What the session cannot do
 
-If the user asks for something unrelated (e.g. "напиши тест для X"), drop the loop and just be a normal Claude Code session for that turn. The MCP server stays connected but you don't need to call `await_copilot_event` between actions. Resume the loop when the user says so or when the next channel event arrives via push.
+The session reads and searches the files of this checkout and calls the `copilot` tools. It has no shell, cannot edit files, has no web access and cannot read outside the checkout. When the user asks for work that needs those (e.g. "напиши тест для X"), answer with what reading gives (where the code is, what the test should cover) and say that the change itself needs an ordinary Claude Code session.
 
 ## Diagnostic recipes
+
+For a person at a terminal; the session cannot run them and gives them as advice.
 
 - Channel server up? `curl -X POST http://127.0.0.1:8767/mcp -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"probe","version":"0"}}}'`
 - Bridge up? It runs inside the live service `bin/recog`: `lsof -nP -iTCP:8766 -sTCP:LISTEN` plus `tail ~/.recog/logs/live.stderr.log` (the data directory's `logs/`).

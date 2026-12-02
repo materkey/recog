@@ -315,7 +315,28 @@ authentication. After moving or installing a CLI in a new directory, rerun
 
 Copilot runs on the first provider of its scenario in **Settings → Промпты и
 модели** whose CLI is installed: Claude Code by default, Codex when Claude Code
-is missing. On Codex the tmux session runs `recog-copilot-codex`, which drives
+is missing or older than 2.1.314. On Claude Code the session has the reading
+tools and the Copilot channel's tools and asks for no approvals: a call that
+would have asked is refused. It reads the checkout; closed to it are `.env`,
+`.local/`, `CLAUDE.local.md`, the checkout's `.claude/settings*.json`,
+everything else git ignores in the checkout, the data directory and your
+Claude Code directory. Your own Claude Code setup stays out of the meeting:
+permission mode, allow rules, hooks, plugins, your `~/.claude/CLAUDE.md`,
+rules and memory notes, and the `CLAUDE.md` files and rules of the
+directories above the checkout. Only what decides where
+requests go is carried over, into `<data dir>/copilot/claude-settings.json`:
+`env`, `apiKeyHelper` and the other credential settings of your
+`~/.claude/settings.json`. The checkout's own `.claude/settings.json` still
+applies: a rule or a directory added there widens what the session reads.
+It cannot override a credential setting or a variable that your own settings
+set, and the checkout's `.claude/settings.local.json` does not apply to the
+session; both files can still turn telemetry off for it (`none` for an
+`OTEL_*_EXPORTER`, `0` for `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_CONTENT`
+and `OTEL_LOG_TOOL_DETAILS`). Where an
+organization's policy sets `allowManagedPermissionRulesOnly`, that policy has
+to allow the `mcp__copilot` tools itself.
+
+On Codex the tmux session runs `recog-copilot-codex`, which drives
 `codex app-server` with its own `CODEX_HOME` under `<data dir>/copilot/`: its
 `auth.json` links to your `~/.codex/auth.json`, so your login holds while your
 personal `AGENTS.md` and MCP servers stay out of the meeting. The thread asks for

@@ -172,6 +172,14 @@ impl Rig {
         self.dir.path().join(sub)
     }
 
+    /// A Claude Code of `version` in place of the one that answers nothing, and Codex.
+    fn install_claude_and_codex(&self, version: &str) {
+        std::fs::remove_file(self.path("bin/claude")).unwrap();
+        common::claude_answering(&self.path("bin"), &format!("{version} (Claude Code)"));
+        // Never run: the tmux that would start it is the stub.
+        write_script(&self.path("bin/codex"), "#!/bin/sh\nexit 0\n");
+    }
+
     /// A live session left by a previous supervisor.
     fn leave_session(&self, name: &str) {
         std::fs::write(self.path("state/sessions").join(name), "").unwrap();
@@ -332,6 +340,14 @@ async fn conference_meeting(implementation: Implementation) -> Vec<Vec<String>> 
         ["tmux", "-L", "recog-copilot", "new-session", "-d", "-s", "copilot", "-c", repo.as_str()]
     );
     assert!(created[9].starts_with("claude --agent copilot-session --model claude-opus-5-5 "), "{}", created[9]);
+    assert!(created[9].contains(" --tools Read,Grep,Glob,Skill --permission-mode dontAsk "), "{}", created[9]);
+    // with the limits of this installation: its data and the Claude Code directory
+    // closed, and the session's settings file written
+    let settings = rig.path("data/copilot/claude-settings.json");
+    assert!(created[9].contains(&format!(" --settings {} ", settings.display())), "{}", created[9]);
+    assert!(created[9].contains(&format!("Read(/{}/**)", rig.path("data").display())), "{}", created[9]);
+    assert!(created[9].contains(&format!("Read(/{}/**)", rig.path("home/.claude").display())), "{}", created[9]);
+    assert!(settings.exists());
     bridge.status("online", json!("A")).await;
     // when: it ends
     bridge.send(json!({"type": "meeting_ended", "meeting_id": "A"}));
@@ -371,6 +387,22 @@ async fn manual_session(implementation: Implementation) -> Vec<Vec<String>> {
     bridge.status("offline", Value::Null).await;
     assert!(rig.log().contains("manual stop request 'r2' — killing session now"), "{}", rig.log());
     rig.session_commands()
+}
+
+#[tokio::test]
+async fn claude_code_older_than_the_limits_need_when_a_session_is_spawned_then_codex_runs_it() {
+    // given: Claude Code 2.1.100 and Codex, the Copilot's order Claude first
+    let mut rig = Rig::new(Implementation::Rust).await;
+    rig.install_claude_and_codex("2.1.100");
+    rig.start(&[("RECOG_COPILOT_AUTOSPAWN", "0")]);
+    let mut bridge = rig.connection().await;
+    assert_eq!(bridge.next().await, hello(Value::Null));
+    // when
+    bridge.send(json!({"type": "copilot_spawn_request", "request_id": "r1"}));
+    rig.wait_calls("new-session", 1).await;
+    // then: the Codex harness of the checkout
+    let command = &rig.verb_calls("new-session")[0][9];
+    assert!(command.contains("recog-copilot-codex --repo-root "), "{command}");
 }
 
 #[tokio::test]

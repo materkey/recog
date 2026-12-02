@@ -80,12 +80,18 @@ fn run(args: Args) -> Result<(), String> {
 /// Claude Code in this terminal, as a session would run it; returns only on failure.
 fn foreground(repo_root: &Path, settings: config::Settings) -> String {
     let ai = AiSettingsFile::new(&settings.data_dir, settings.legacy);
-    tmux::claude_arguments(&ai, &settings.mcp_url)
-        .map_or_else(|error| error.to_string(), |argv| exec_claude(repo_root, &argv))
+    tmux::install_limits(repo_root, &settings.data_dir, &settings.claude_home)
+        .and_then(|limits| tmux::claude_arguments(&ai, &settings.mcp_url, &limits))
+        .map_or_else(|error| error.to_string(), |argv| exec_claude(repo_root, &argv, &settings.from_dotenv))
 }
 
-fn exec_claude(repo_root: &Path, argv: &[String]) -> String {
-    let error = std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(repo_root).exec();
+/// Runs Claude Code with what the checkout's `.env` added, as a session in tmux gets it.
+fn exec_claude(repo_root: &Path, argv: &[String], from_dotenv: &[(String, String)]) -> String {
+    let error = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .envs(from_dotenv.iter().cloned())
+        .current_dir(repo_root)
+        .exec();
     format!("cannot run Claude Code: {error}")
 }
 
@@ -107,6 +113,8 @@ fn build(bridge_url: &str, repo_root: &Path, settings: &config::Settings) -> Rc<
     let mut runner = TmuxRunner::new(process, ai_settings.clone(), repo_root, &settings.mcp_url);
     runner.use_systemd_run = tmux::linux_session_manager();
     runner.session_env = settings.session_env.clone();
+    let (root, data_dir, claude_home) = (repo_root.to_owned(), settings.data_dir.clone(), settings.claude_home.clone());
+    runner.claude_limits = Box::new(move || tmux::install_limits(&root, &data_dir, &claude_home));
     let supervisor =
         Supervisor::new(bridge_url, Rc::new(runner), ai_settings, settings.autospawn, Tunables::new(settings.grace_s));
     if !supervisor.autospawn {

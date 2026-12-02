@@ -8,12 +8,14 @@
 //! the live Copilot down; the restarted supervisor re-adopts it through `alive()`.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::json;
@@ -138,14 +140,338 @@ pub use recog_core::paths::which;
 const DISABLED: &str = "Copilot выключен в настройках.";
 
 /// Whether a provider's CLI is installed, where recog-ai looks for it (PATH,
-/// `~/.local/bin`, Homebrew, nvm).
+/// `~/.local/bin`, Homebrew, nvm); a Claude Code too old for the session's limits
+/// counts as missing, so the Copilot's order goes on to the next provider.
 pub fn cli_installed(name: &str) -> bool {
-    recog_ai::provider::resolve_cli(name, &recog_ai::provider::CliEnv::from_process()).is_ok()
+    recog_ai::provider::resolve_cli(name, &recog_ai::provider::CliEnv::from_process())
+        .is_ok_and(|cli| name != "claude" || outdated_version_of_file(&cli).is_none())
+}
+
+/// What tells one program file from another: where its name leads, when it was
+/// written, and its size.
+type FileFingerprint = Option<(PathBuf, std::time::SystemTime, u64)>;
+
+fn file_fingerprint(path: &Path) -> FileFingerprint {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((path.canonicalize().ok()?, metadata.modified().ok()?, metadata.len()))
+}
+
+/// [`outdated_version`], asked again only once the file at `cli` changes. The question
+/// comes with every look at which provider runs, and the watchdog looks on every tick
+/// while a session is refused for usage, which can last for hours.
+pub fn outdated_version_of_file(cli: &Path) -> Option<String> {
+    type Answers = BTreeMap<PathBuf, (FileFingerprint, Option<String>)>;
+    static ANSWERS: Mutex<Answers> = Mutex::new(BTreeMap::new());
+    let fingerprint = file_fingerprint(cli);
+    let mut answers = ANSWERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((asked, answer)) = answers.get(cli)
+        && *asked == fingerprint
+    {
+        return answer.clone();
+    }
+    let answer = outdated_version(cli);
+    answers.insert(cli.to_owned(), (fingerprint, answer.clone()));
+    answer
+}
+
+/// The oldest Claude Code the session's limits hold on. Before 2.1.101 a start with
+/// `--setting-sources` and no `user` deleted conversation history older than 30 days,
+/// before 2.1.295 `--tools` missed built-in tools registered after launch, and before
+/// 2.1.314 a settings file left out still supplied some of its settings.
+pub const CLAUDE_MIN_VERSION: (u32, u32, u32) = (2, 1, 314);
+
+/// How long `claude --version` may take. It prints and exits at once, and the
+/// supervisor waits for it on its only thread.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The version `<cli> --version` prints (`2.1.334 (Claude Code)`) when it is older than
+/// [`CLAUDE_MIN_VERSION`]. An answer of another form is not an old version's.
+pub fn outdated_version(cli: &Path) -> Option<String> {
+    outdated_version_within(cli, VERSION_TIMEOUT)
+}
+
+/// [`outdated_version`] of a program given `timeout` to answer; one that does not
+/// answer in time is stopped and is not an old version.
+pub fn outdated_version_within(cli: &Path, timeout: Duration) -> Option<String> {
+    let printed = version_answer(cli, timeout)?;
+    let version = printed.split_whitespace().next()?;
+    let mut numbers = version.split('.').map(str::parse::<u32>);
+    let found = (numbers.next()?.ok()?, numbers.next()?.ok()?, numbers.next()?.ok()?);
+    (found < CLAUDE_MIN_VERSION).then(|| version.to_owned())
+}
+
+/// What `<cli> --version` prints, unless it does not exit within `timeout`.
+fn version_answer(cli: &Path, timeout: Duration) -> Option<String> {
+    let mut child = std::process::Command::new(cli)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    while child.try_wait().ok()?.is_none() {
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The built-in tools the Copilot's Claude session has: reading, and loading its
+/// playbook. The session reads what people say and write in a meeting, so it gets no
+/// shell, no file writes and no web among them.
+const CLAUDE_TOOLS: &str = "Read,Grep,Glob,Skill";
+/// What the session may call without a question. Reading has no rule here on purpose:
+/// inside the checkout it needs none, and outside it would ask, which `dontAsk` turns
+/// into a refusal, so no question waits for an answer in a session nobody watches.
+const CLAUDE_ALLOWED_TOOLS: &str = "Skill(copilot-mode),mcp__copilot";
+/// What the session must not read inside the checkout: the files that hold secrets, and
+/// the person's own notes and settings for this checkout.
+const CLAUDE_DENIED_READS: [&str; 5] = [
+    "Read(./.env)",
+    "Read(./.local/**)",
+    "Read(./CLAUDE.local.md)",
+    "Read(./.claude/settings.json)",
+    "Read(./.claude/settings.local.json)",
+];
+/// Where an installation that still keeps its data in the checkout has it. Named and
+/// not listed from the directory, so that what appears after the start is closed too.
+const CHECKOUT_DATA: [&str; 8] =
+    ["meetings/**", "logs/**", "copilot/**", "golden/**", "desktop/**", "backups/**", "external/**", "*.json"];
+/// The settings that decide where a request goes and with which credentials. The
+/// session leaves the person's own settings file out, and without these it would lose a
+/// key, proxy or gateway set there, or go to Anthropic past a configured gateway.
+/// `otelHeadersHelper` is with them because `env` is: telemetry the person turned on
+/// there would otherwise be sent without its credentials.
+const CLAUDE_PROVIDER_SETTINGS: [&str; 10] = [
+    "env",
+    "apiKeyHelper",
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    "gcpAuthRefresh",
+    "proxyAuthHelper",
+    "otelHeadersHelper",
+    "forceLoginMethod",
+    "forceLoginOrgUUID",
+    "forceLoginGatewayUrl",
+];
+/// The telemetry a checkout's settings may turn off: Claude Code takes `none` for these
+/// exporters and an off value for these content variables from a project file, and
+/// nothing else about telemetry.
+const CLAUDE_EXPORTERS: [&str; 3] = ["OTEL_LOGS_EXPORTER", "OTEL_METRICS_EXPORTER", "OTEL_TRACES_EXPORTER"];
+const CLAUDE_LOGGED_CONTENT: [&str; 3] = ["OTEL_LOG_USER_PROMPTS", "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_TOOL_DETAILS"];
+
+type Json = serde_json::Map<String, serde_json::Value>;
+
+/// What the installation adds to the session's fixed limits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClaudeLimits {
+    /// Rules closing the installation's data and the person's own Claude Code
+    /// directory to the session.
+    pub denied_reads: Vec<String>,
+    /// The session's `--settings` file ([`session_settings`]).
+    pub settings: Option<PathBuf>,
+}
+
+impl ClaudeLimits {
+    /// The limits of a session started now, with its settings written to a private
+    /// file under the data directory.
+    ///
+    /// # Errors
+    /// A settings file of Claude Code cannot be read or is not JSON, or the session's
+    /// own cannot be written: a session started without them could send the meeting
+    /// to another provider than the person set up.
+    pub fn of_install(repo_root: &Path, data_dir: &Path, claude_home: &Path) -> Result<Self, Error> {
+        let mut denied_reads = data_read_rules(repo_root, data_dir);
+        // Claude Code lets a session read its own files there without a question,
+        // the transcripts of every session in this checkout among them.
+        denied_reads.push(format!("Read(/{}/**)", claude_home.display()));
+        let settings = write_private(&data_dir.join("copilot"), &session_settings(repo_root, claude_home)?)?;
+        Ok(ClaudeLimits { denied_reads, settings: Some(settings) })
+    }
+}
+
+/// [`ClaudeLimits::of_install`] for the installed Claude Code.
+///
+/// # Errors
+/// Also when that Claude Code is older than [`CLAUDE_MIN_VERSION`].
+pub fn install_limits(repo_root: &Path, data_dir: &Path, claude_home: &Path) -> Result<ClaudeLimits, Error> {
+    let cli = recog_ai::provider::resolve_cli("claude", &recog_ai::provider::CliEnv::from_process()).ok();
+    if let Some(found) = cli.as_deref().and_then(outdated_version) {
+        let (major, minor, patch) = CLAUDE_MIN_VERSION;
+        return Err(Error(format!(
+            "Claude Code {found} is older than {major}.{minor}.{patch}, which the Copilot needs: run `claude update`"
+        )));
+    }
+    ClaudeLimits::of_install(repo_root, data_dir, claude_home)
+}
+
+/// Rules closing the installation's data to the session. A data directory outside the
+/// checkout is out of reach already and the rule only repeats that; data kept in the
+/// checkout itself (the old layout) is closed by name, leaving the code readable.
+fn data_read_rules(repo_root: &Path, data_dir: &Path) -> Vec<String> {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    if real(data_dir) != real(repo_root) {
+        return vec![format!("Read(/{}/**)", data_dir.display())];
+    }
+    CHECKOUT_DATA.iter().map(|entry| format!("Read(/{}/{entry})", repo_root.display())).collect()
+}
+
+/// The session's own settings. They keep the person's notes and instructions out of
+/// its context: the project's memory index, and the `CLAUDE.md` and rules of their
+/// Claude Code directory, which Claude Code loads whatever `--setting-sources` says,
+/// and those of the directories above the checkout, which it loads with the project's.
+/// They close to reading what git ignores in the checkout ([`ignored_read_rules`]).
+/// And they carry the person's [`CLAUDE_PROVIDER_SETTINGS`], which the session lost
+/// when it left their settings file out.
+///
+/// Claude Code trusts this file as it trusts the person's own and ranks it above the
+/// checkout's `.claude/settings.json`, which it still reads itself. So the person's
+/// settings are carried whole and the checkout cannot change one of them, as it could
+/// before. Leaving a setting to the checkout would lose it whenever Claude Code does
+/// not load the checkout's file, which it skips whole for one mistyped key, and the
+/// meeting would go past the person's gateway. Copying the checkout's value would take
+/// it past what Claude Code refuses a checkout: the variables that send telemetry
+/// somewhere. Only what turns telemetry off is taken from the checkout's files.
+fn session_settings(repo_root: &Path, claude_home: &Path) -> Result<Json, Error> {
+    let mut settings = Json::new();
+    settings.insert("autoMemoryEnabled".to_owned(), json!(false));
+    let mut excluded = vec![format!("{}/**", claude_home.display())];
+    excluded.extend(repo_root.ancestors().skip(1).flat_map(instructions_of_directory));
+    settings.insert("claudeMdExcludes".to_owned(), json!(excluded));
+    let ignored = ignored_read_rules(repo_root);
+    if !ignored.is_empty() {
+        settings.insert("permissions".to_owned(), json!({"deny": ignored}));
+    }
+    let mut own = provider_settings(&claude_home.join("settings.json"))?;
+    let mut env = own.remove("env").and_then(|env| serde_json::from_value::<Json>(env).ok()).unwrap_or_default();
+    let checkout = repo_root.join(".claude");
+    let turned_off = [checkout.join("settings.json"), checkout.join("settings.local.json")]
+        .into_iter()
+        // A file that cannot be read turns nothing off for Claude Code either.
+        .filter_map(|file| provider_settings(&file).ok()?.remove("env"))
+        .filter_map(|env| serde_json::from_value::<Json>(env).ok())
+        .flatten()
+        .filter_map(|(name, value)| telemetry_turned_off(&name, &value).map(|off| (name, json!(off))));
+    env.extend(turned_off);
+    if !env.is_empty() {
+        settings.insert("env".to_owned(), serde_json::Value::Object(env));
+    }
+    settings.extend(own);
+    Ok(settings)
+}
+
+/// The instruction files Claude Code loads from a directory it passes on its way up
+/// from the checkout.
+fn instructions_of_directory(dir: &Path) -> [String; 3] {
+    let path = |name: &str| dir.join(name).display().to_string();
+    [path("CLAUDE.md"), path(".claude/CLAUDE.md"), format!("{}/**", path(".claude/rules"))]
+}
+
+/// Rules closing what git ignores in the checkout: the person's notes, review records
+/// and local files of other tools beside the code. Listed at each start, so a file
+/// that appears later in an ignored directory is closed, and a new one elsewhere is
+/// not. They go to the settings file: the command line of a tmux session cannot hold
+/// a long list. Without git, or outside a repository, there is no list; the log says
+/// so.
+fn ignored_read_rules(repo_root: &Path) -> Vec<String> {
+    let listed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let names = match listed {
+        Ok(output) if output.status.success() => output.stdout,
+        failed => {
+            let reason = failed.map_or_else(|e| e.to_string(), |output| output.status.to_string());
+            log::rate_limited(
+                "copilot-supervisor.ignored-files",
+                &format!(
+                    "{} cannot list what git ignores in {} ({reason}): the Copilot's session can read it",
+                    log::SUPERVISOR_PREFIX,
+                    repo_root.display()
+                ),
+            );
+            return Vec::new();
+        }
+    };
+    names
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let name = String::from_utf8_lossy(name);
+            // An ignored directory is closed with all it holds.
+            let held = if name.ends_with('/') { "**" } else { "" };
+            format!("Read(/{}/{name}{held})", repo_root.display())
+        })
+        .collect()
+}
+
+/// The value that turns `name` off, when a settings file sets it to one that does.
+fn telemetry_turned_off(name: &str, value: &serde_json::Value) -> Option<&'static str> {
+    let value = value.as_str().map_or_else(|| value.to_string(), |text| text.trim().to_ascii_lowercase());
+    if CLAUDE_EXPORTERS.contains(&name) {
+        return (value == "none").then_some("none");
+    }
+    (CLAUDE_LOGGED_CONTENT.contains(&name) && ["0", "false", "no", "off"].contains(&value.as_str())).then_some("0")
+}
+
+/// [`CLAUDE_PROVIDER_SETTINGS`] of a Claude Code settings file; none when it is absent
+/// or empty, which Claude Code takes for no settings too.
+fn provider_settings(source: &Path) -> Result<Json, Error> {
+    let text = match std::fs::read_to_string(source) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Json::new()),
+        Err(e) => return Err(Error(format!("cannot read {}: {e}", source.display()))),
+    };
+    // Claude Code skips a byte order mark.
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim().is_empty() {
+        return Ok(Json::new());
+    }
+    let all: Json =
+        serde_json::from_str(text).map_err(|e| Error(format!("{} is not valid JSON: {e}", source.display())))?;
+    // Claude Code leaves a settings file with a mistyped key out whole, the session's
+    // own too, and with it what keeps the person's notes out of the session.
+    if all.get("env").is_some_and(|env| !env.is_object()) {
+        return Err(Error(format!("`env` in {} is not an object", source.display())));
+    }
+    Ok(all.into_iter().filter(|(key, _)| CLAUDE_PROVIDER_SETTINGS.contains(&key.as_str())).collect())
+}
+
+/// Writes the session's settings to `claude-settings.json` in `dir`, readable by the
+/// owner only: they can hold a key.
+fn write_private(dir: &Path, settings: &Json) -> Result<PathBuf, Error> {
+    let target = dir.join("claude-settings.json");
+    let failed = |e: std::io::Error| Error(format!("cannot write {}: {e}", target.display()));
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let temp = recog_core::paths::create_unique(dir, ".claude-settings-", ".tmp", 0o600).map_err(failed)?;
+    let contents = py::json_dumps(&serde_json::Value::Object(settings.clone()));
+    recog_core::paths::replace_with(&target, temp, contents.as_bytes(), false, Some(0o600)).map_err(failed)?;
+    Ok(target)
 }
 
 /// Arguments shared by foreground Claude and the meeting session in tmux.
 /// The foreground caller passes them directly to the executable.
-pub fn claude_arguments(settings: &dyn CopilotSettings, url: &str) -> Result<Vec<String>, Error> {
+///
+/// The session takes its permissions from here and not from the person's own Claude
+/// Code settings (`--setting-sources project`): their permission mode, allow rules,
+/// hooks and plugins are set up for work they watch, and a plugin adds tools.
+/// `--no-chrome` keeps out the tools that drive their browser, which Claude Code
+/// connects by itself where Claude in Chrome is set up. The checkout's own
+/// `.claude/settings.json` still applies: it can add hooks, and widen what is read.
+pub fn claude_arguments(
+    settings: &dyn CopilotSettings,
+    url: &str,
+    limits: &ClaudeLimits,
+) -> Result<Vec<String>, Error> {
     let mcp_config = py::json_dumps(&json!({"mcpServers": {"copilot": {"type": "http", "url": url}}}));
     let task = settings.resolve().map_err(Error)?;
     if !task.enabled {
@@ -155,8 +481,20 @@ pub fn claude_arguments(settings: &dyn CopilotSettings, url: &str) -> Result<Vec
     if !task.claude_effort.is_empty() {
         args.extend(["--effort".to_owned(), task.claude_effort]);
     }
+    args.extend(
+        ["--tools", CLAUDE_TOOLS, "--permission-mode", "dontAsk", "--allowedTools", CLAUDE_ALLOWED_TOOLS]
+            .map(str::to_owned),
+    );
+    args.push("--disallowedTools".to_owned());
+    args.extend(CLAUDE_DENIED_READS.map(str::to_owned));
+    args.extend(limits.denied_reads.iter().cloned());
+    args.extend(["--setting-sources", "project"].map(str::to_owned));
+    if let Some(file) = &limits.settings {
+        args.extend(["--settings".to_owned(), file.display().to_string()]);
+    }
     args.extend([
-        "--strict-mcp-config".to_owned(),
+        "--no-chrome".to_owned(),
+        "--strict-mcp-config".into(),
         "--mcp-config".into(),
         mcp_config,
         "--dangerously-load-development-channels".into(),
@@ -186,6 +524,9 @@ pub struct TmuxRunner<C: CommandRunner> {
     pub cli_installed: Box<dyn Fn(&str) -> bool>,
     /// Whether tmux is on PATH (tests replace it).
     pub tmux_installed: Box<dyn Fn() -> bool>,
+    /// What the installation adds to the Claude session's limits ([`install_limits`];
+    /// nothing until the supervisor sets it).
+    pub claude_limits: Box<dyn Fn() -> Result<ClaudeLimits, Error>>,
 }
 
 impl<C: CommandRunner> TmuxRunner<C> {
@@ -207,6 +548,7 @@ impl<C: CommandRunner> TmuxRunner<C> {
             unit_poll: SYSTEMD_UNIT_POLL,
             cli_installed: Box::new(cli_installed),
             tmux_installed: Box::new(|| which("tmux").is_some()),
+            claude_limits: Box::new(|| Ok(ClaudeLimits::default())),
         }
     }
 
@@ -305,10 +647,12 @@ impl<C: CommandRunner> TmuxRunner<C> {
     }
 
     /// The Claude invocation for `tmux new-session`, one shell string.
-    /// `--strict-mcp-config --mcp-config` limits the session to the built-ins and the
-    /// copilot daemon; the dev-channels flag lets the daemon's pushes reach the TUI.
+    /// `--strict-mcp-config --mcp-config` limits the session to the copilot daemon and
+    /// the built-ins `claude_arguments` leaves it; the dev-channels flag lets the
+    /// daemon's pushes reach the TUI.
     pub fn build_claude_command(&self) -> Result<String, Error> {
-        Ok(py::shlex_join(&claude_arguments(self.settings.as_ref(), &self.mcp_url)?))
+        let limits = (self.claude_limits)()?;
+        Ok(py::shlex_join(&claude_arguments(self.settings.as_ref(), &self.mcp_url, &limits)?))
     }
 
     /// The session's program: the first provider of the Copilot's order whose CLI is
@@ -474,7 +818,7 @@ impl<C: CommandRunner> Runner for TmuxRunner<C> {
         if task.providers.iter().any(|provider| (self.cli_installed)(provider)) {
             return None;
         }
-        Some("Claude Code or Codex")
+        Some("Claude Code 2.1.314 or newer, or Codex,")
     }
 
     async fn launch_outdated(&self) -> Result<bool, Error> {

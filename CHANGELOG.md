@@ -24,6 +24,47 @@ reasoning.
 
 ### Changed
 
+- **The Copilot's Claude session can only read, and only the checkout.** It
+  used to start with every tool of Claude Code and with your own Claude Code
+  settings, so with `bypassPermissions` as your default mode it could run
+  shell commands, write files, fetch pages and, where Claude in Chrome is set
+  up, drive your browser without asking, while reading what people say and
+  write in a meeting. It now has the reading tools and the Copilot's own
+  tools, and a call that would have asked for permission is refused. It reads
+  the checkout; closed to it are `.env`, `.local/`, `CLAUDE.local.md`, the
+  checkout's `.claude/settings*.json`, everything else git ignores in the
+  checkout, the data directory and your Claude Code directory with the
+  transcripts of your other sessions. Your personal permission mode, allow
+  rules, hooks and plugins no longer apply to it, and your
+  `~/.claude/CLAUDE.md`, rules and memory notes are no longer in its context,
+  nor are the `CLAUDE.md` files and rules of the directories above the
+  checkout, so it follows only its own instructions from Settings. What
+  decides where its requests go still applies: `env`, `apiKeyHelper` and the
+  other credential settings of your `~/.claude/settings.json`. Questions
+  about this code are answered as before; a request to change a file, run a
+  command or read another directory gets a refusal. The same holds for
+  `recog copilot`.
+  - It needs Claude Code 2.1.314 or newer (`claude --version`,
+    `claude update`). An older one counts as not installed: the Copilot goes
+    on to Codex when your order of providers has it, and does not start
+    otherwise.
+  - The checkout's own `.claude/settings.json` still applies to the session,
+    so a rule or a directory added there widens what it reads. It can no
+    longer override a credential setting or a variable that your own
+    `~/.claude/settings.json` sets, and the checkout's
+    `.claude/settings.local.json` no longer applies to the session: a
+    gateway or a proxy it needs belongs in your own settings. Both files
+    can still turn telemetry off for it: `none` for `OTEL_LOGS_EXPORTER`,
+    `OTEL_METRICS_EXPORTER` and `OTEL_TRACES_EXPORTER`, `0` for
+    `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_CONTENT` and
+    `OTEL_LOG_TOOL_DETAILS`.
+  - Where an organization's policy sets `allowManagedPermissionRulesOnly`,
+    that policy has to allow the `mcp__copilot` tools itself.
+  - After `git pull`: `cargo setup --no-extension`, then
+    `recog service stop copilot-supervisor` and
+    `recog service start copilot-supervisor`. The stop also ends a Copilot
+    session that is running; after a restart alone it would keep what it
+    started with until its meeting ends.
 - **GigaAM v4 comes from wavo's own list of models.** With
   `model = "gigaam-v4"` under `[asr]`, `cargo setup` downloads v4 once more
   (255 MB), now from `vladkens/gigaam-v4-e2e-rnnt-gguf`; today that is the

@@ -41,6 +41,11 @@ meetings/
 /ai-settings.json
 /ai-settings.lock
 /privacy.json
+/copilot/
+/golden/
+/desktop/
+/backups/
+/external/
 /sck_audio_capture
 /RecogZoomHelper.app/
 /RecogZoomHelper.app.build/

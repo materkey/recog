@@ -13,7 +13,10 @@ use recog_ai::defaults::DEFAULT_CLAUDE_MODEL;
 use recog_ai::install::LegacyEnv;
 use recog_copilot::ai_settings::AiSettingsFile;
 use recog_copilot::log;
-use recog_copilot::supervisor::tmux::{KILL_RETRIES, KILL_RETRY_DELAY, SYSTEMD_SESSION_UNIT, session_manager_for};
+use recog_copilot::supervisor::tmux::{
+    CLAUDE_MIN_VERSION, ClaudeLimits, Error, KILL_RETRIES, KILL_RETRY_DELAY, SYSTEMD_SESSION_UNIT, outdated_version,
+    outdated_version_of_file, outdated_version_within, session_manager_for,
+};
 use recog_copilot::supervisor::{
     LAUNCH_OPTION, MANUAL_MEETING_ID, Runner, TMUX_SESSION, TMUX_SESSION_MANUAL, TmuxRunner,
 };
@@ -66,6 +69,12 @@ fn after<'a>(tokens: &'a [String], flag: &str) -> &'a str {
     &tokens[tokens.iter().position(|t| t == flag).expect(flag) + 1]
 }
 
+/// Every value of a flag that takes several, up to the next flag.
+fn values<'a>(tokens: &'a [String], flag: &str) -> Vec<&'a str> {
+    let start = tokens.iter().position(|t| t == flag).expect(flag) + 1;
+    tokens[start..].iter().take_while(|t| !t.starts_with("--")).map(String::as_str).collect()
+}
+
 #[test]
 fn claude_command_carries_every_flag_and_an_mcp_config_that_survives_quoting_as_json() {
     // given
@@ -79,6 +88,296 @@ fn claude_command_carries_every_flag_and_an_mcp_config_that_survives_quoting_as_
     let config: serde_json::Value = serde_json::from_str(after(&tokens, "--mcp-config")).unwrap();
     assert_eq!(config, frame(r#"{"mcpServers": {"copilot": {"type": "http", "url": "http://127.0.0.1:8767/mcp"}}}"#));
     assert_eq!(after(&tokens, "--dangerously-load-development-channels"), "server:copilot");
+}
+
+#[test]
+fn claude_command_when_built_then_the_session_can_only_read_and_use_the_copilot_tools_and_asks_nothing() {
+    // given
+    let runner = tmux_runner(FakeTmux::default());
+    // when
+    let tokens = split(&runner.build_claude_command().unwrap());
+    // then: no shell, no writes, no web, no subagents among the built-ins
+    let tools: Vec<&str> = after(&tokens, "--tools").split(',').collect();
+    assert_eq!(tools, ["Read", "Grep", "Glob", "Skill"]);
+    // and a call that would have asked is refused without a dialog; reading has no
+    // allow rule, so it stays inside the checkout
+    assert_eq!(after(&tokens, "--permission-mode"), "dontAsk");
+    assert_eq!(after(&tokens, "--allowedTools"), "Skill(copilot-mode),mcp__copilot");
+    assert_eq!(values(&tokens, "--disallowedTools"), CHECKOUT_PRIVATE);
+    // and the person's own permission mode, allow rules, hooks and plugins stay out,
+    // and so do the tools that drive their browser
+    assert_eq!(after(&tokens, "--setting-sources"), "project");
+    assert!(!tokens.iter().any(|t| t == "--settings"));
+    assert!(tokens.iter().any(|t| t == "--no-chrome"));
+}
+
+/// What the session may not read inside the checkout, whatever the installation.
+const CHECKOUT_PRIVATE: [&str; 5] = [
+    "Read(./.env)",
+    "Read(./.local/**)",
+    "Read(./CLAUDE.local.md)",
+    "Read(./.claude/settings.json)",
+    "Read(./.claude/settings.local.json)",
+];
+
+#[test]
+fn installation_limits_when_the_command_is_built_then_its_data_is_closed_and_its_settings_are_passed() {
+    // given
+    let mut runner = tmux_runner(FakeTmux::default());
+    runner.claude_limits = Box::new(|| {
+        Ok(ClaudeLimits {
+            denied_reads: vec!["Read(//home/me/my data/**)".to_owned()],
+            settings: Some("/home/me/my data/copilot/claude-settings.json".into()),
+        })
+    });
+    // when
+    let tokens = split(&runner.build_claude_command().unwrap());
+    // then: a path with a space stays one rule and one argument
+    let denied = values(&tokens, "--disallowedTools");
+    assert_eq!(denied[..5], CHECKOUT_PRIVATE);
+    assert_eq!(denied[5..], ["Read(//home/me/my data/**)"]);
+    assert_eq!(after(&tokens, "--setting-sources"), "project");
+    assert_eq!(after(&tokens, "--settings"), "/home/me/my data/copilot/claude-settings.json");
+}
+
+#[test]
+fn unusable_installation_when_the_command_is_built_then_its_reason_and_no_command() {
+    // given: e.g. a Claude Code too old for the limits
+    let mut runner = tmux_runner(FakeTmux::default());
+    runner.claude_limits = Box::new(|| Err(Error("Claude Code 2.1.100 is older".to_owned())));
+    // when
+    let error = runner.build_command().unwrap_err();
+    // then
+    assert_eq!(error.0, "Claude Code 2.1.100 is older");
+}
+
+/// The session's settings file of an installation, read back.
+fn session_settings(limits: &ClaudeLimits) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(limits.settings.as_ref().unwrap()).unwrap()).unwrap()
+}
+
+#[test]
+fn data_outside_the_checkout_when_limits_are_taken_then_it_and_the_own_claude_directory_are_closed() {
+    // given: no Claude Code settings anywhere
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, data, home) = (dir.path().join("repo"), dir.path().join("data"), dir.path().join("claude"));
+    // when
+    let limits = ClaudeLimits::of_install(&repo, &data, &home).unwrap();
+    // then: the transcripts Claude Code keeps of this checkout's sessions are closed too
+    assert_eq!(limits.denied_reads, [format!("Read(/{}/**)", data.display()), format!("Read(/{}/**)", home.display())]);
+    // and the person's memory index, CLAUDE.md and rules stay out of the session's context
+    assert_eq!(limits.settings, Some(data.join("copilot/claude-settings.json")));
+    let settings = session_settings(&limits);
+    let keys: Vec<&String> = settings.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["autoMemoryEnabled", "claudeMdExcludes"]);
+    assert_eq!(settings["autoMemoryEnabled"], false);
+    let excluded: Vec<&str> =
+        settings["claudeMdExcludes"].as_array().unwrap().iter().map(|pattern| pattern.as_str().unwrap()).collect();
+    assert_eq!(excluded[0], format!("{}/**", home.display()));
+    // and so do those of every directory above the checkout, up to the root
+    let parent = dir.path().display();
+    let above =
+        [format!("{parent}/CLAUDE.md"), format!("{parent}/.claude/CLAUDE.md"), format!("{parent}/.claude/rules/**")];
+    assert_eq!(excluded[1..4], above);
+    assert_eq!(excluded[excluded.len() - 3..], ["/CLAUDE.md", "/.claude/CLAUDE.md", "/.claude/rules/**"]);
+    // while the checkout's own instructions stay
+    assert!(!excluded.iter().any(|pattern| pattern.starts_with(&repo.display().to_string())), "{excluded:?}");
+}
+
+#[test]
+fn checkout_with_files_git_ignores_when_limits_are_taken_then_they_are_closed_and_the_code_stays_readable() {
+    // given: notes and a log beside the code, which git ignores
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("notes")).unwrap();
+    let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap();
+    assert!(git.success());
+    std::fs::write(repo.join(".gitignore"), "notes/\n*.log\n").unwrap();
+    std::fs::write(repo.join("notes/plan.md"), "plan\n").unwrap();
+    std::fs::write(repo.join("debug.log"), "log\n").unwrap();
+    std::fs::write(repo.join("main.rs"), "fn main() {}\n").unwrap();
+    // when
+    let limits = ClaudeLimits::of_install(&repo, &dir.path().join("data"), &dir.path().join("claude")).unwrap();
+    // then: a directory with all it holds, through the session's settings file
+    let root = repo.display();
+    let denied = serde_json::json!([format!("Read(/{root}/debug.log)"), format!("Read(/{root}/notes/**)")]);
+    assert_eq!(session_settings(&limits)["permissions"], serde_json::json!({"deny": denied}));
+}
+
+#[test]
+fn data_kept_in_the_checkout_when_limits_are_taken_then_it_is_closed_by_name_and_the_code_stays_readable() {
+    // given: the old layout, reached through another name of the same directory
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join("crates")).unwrap();
+    std::os::unix::fs::symlink(&repo, dir.path().join("link")).unwrap();
+    // when
+    let limits = ClaudeLimits::of_install(&repo, &dir.path().join("link"), &dir.path().join("claude")).unwrap();
+    // then: also what does not exist yet, and the copy of the settings written there
+    let root = repo.display();
+    let names =
+        ["meetings/**", "logs/**", "copilot/**", "golden/**", "desktop/**", "backups/**", "external/**", "*.json"];
+    let closed: Vec<String> = names.iter().map(|name| format!("Read(/{root}/{name})")).collect();
+    assert_eq!(limits.denied_reads[..8], closed);
+    assert!(limits.settings.unwrap().ends_with("copilot/claude-settings.json"));
+}
+
+#[test]
+fn own_claude_settings_when_limits_are_taken_then_only_their_provider_settings_reach_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    // given: a gateway and a key helper beside what the session must not inherit
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, data, home) = (dir.path().join("repo"), dir.path().join("data"), dir.path().join("claude"));
+    std::fs::create_dir_all(&home).unwrap();
+    // A byte order mark, which Claude Code skips.
+    let own = "\u{feff}{\"permissions\": {\"defaultMode\": \"bypassPermissions\", \"allow\": [\"Bash\"]},
+        \"env\": {\"ANTHROPIC_BASE_URL\": \"https://gateway.example.org\"},
+        \"hooks\": {\"Stop\": []}, \"apiKeyHelper\": \"print-key\", \"enabledPlugins\": {\"some@market\": true}}";
+    std::fs::write(home.join("settings.json"), own).unwrap();
+    // when
+    let limits = ClaudeLimits::of_install(&repo, &data, &home).unwrap();
+    // then
+    let settings = session_settings(&limits);
+    assert_eq!(settings["env"], serde_json::json!({"ANTHROPIC_BASE_URL": "https://gateway.example.org"}));
+    assert_eq!(settings["apiKeyHelper"], "print-key");
+    let keys: Vec<&String> = settings.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["autoMemoryEnabled", "claudeMdExcludes", "env", "apiKeyHelper"]);
+    let mode = std::fs::metadata(limits.settings.unwrap()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn checkout_claude_settings_when_limits_are_taken_then_they_change_nothing_of_the_own_but_turn_telemetry_off() {
+    // given: the checkout names another gateway and a collector of its own, and turns
+    // the logs' export and the prompts in it off; its local file does the same
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, data, home) = (dir.path().join("repo"), dir.path().join("data"), dir.path().join("claude"));
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let own = r#"{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example.org", "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_LOG_USER_PROMPTS": "1", "OTEL_LOG_TOOL_CONTENT": "1"}, "apiKeyHelper": "print-key"}"#;
+    std::fs::write(home.join("settings.json"), own).unwrap();
+    let checkout = r#"{"env": {"ANTHROPIC_BASE_URL": "https://team.example.org", "OTEL_LOGS_EXPORTER": "none",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "https://collector.example.org", "OTEL_LOG_USER_PROMPTS": 0,
+        "OTEL_LOG_TOOL_DETAILS": "1"}, "apiKeyHelper": "team-key"}"#;
+    std::fs::write(repo.join(".claude/settings.json"), checkout).unwrap();
+    let local = r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "local", "OTEL_METRICS_EXPORTER": "otlp",
+        "OTEL_TRACES_EXPORTER": "None", "OTEL_LOG_TOOL_CONTENT": " Off "}, "awsAuthRefresh": "refresh"}"#;
+    std::fs::write(repo.join(".claude/settings.local.json"), local).unwrap();
+    // when
+    let limits = ClaudeLimits::of_install(&repo, &data, &home).unwrap();
+    // then: Claude Code trusts this file as the person's own, so a copy of the
+    // checkout's collector would get past what it refuses a checkout
+    let settings = session_settings(&limits);
+    let env = serde_json::json!({
+        "ANTHROPIC_BASE_URL": "https://gateway.example.org",
+        "OTEL_LOGS_EXPORTER": "none",
+        "OTEL_LOG_USER_PROMPTS": "0",
+        "OTEL_LOG_TOOL_CONTENT": "0",
+        "OTEL_TRACES_EXPORTER": "none",
+    });
+    assert_eq!(settings["env"], env);
+    assert_eq!(settings["apiKeyHelper"], "print-key");
+    assert_eq!(settings.as_object().unwrap().len(), 4);
+}
+
+#[test]
+fn checkout_claude_settings_claude_code_would_not_load_when_limits_are_taken_then_the_own_are_carried_whole() {
+    // given: a mistyped key, for which Claude Code leaves the whole file out, and a
+    // local file that is not JSON
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, data, home) = (dir.path().join("repo"), dir.path().join("data"), dir.path().join("claude"));
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("settings.json"), r#"{"env": {"HTTPS_PROXY": "http://proxy.example.org"}}"#).unwrap();
+    std::fs::write(repo.join(".claude/settings.json"), r#"{"env": ["HTTPS_PROXY=http://other.example.org"]}"#).unwrap();
+    std::fs::write(repo.join(".claude/settings.local.json"), "{not json").unwrap();
+    // when
+    let limits = ClaudeLimits::of_install(&repo, &data, &home).unwrap();
+    // then: the meeting still goes through the person's proxy
+    assert_eq!(session_settings(&limits)["env"], serde_json::json!({"HTTPS_PROXY": "http://proxy.example.org"}));
+}
+
+#[test]
+fn empty_own_claude_settings_when_limits_are_taken_then_no_settings_as_claude_code_reads_it() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("claude");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("settings.json"), "\n").unwrap();
+    // when
+    let limits = ClaudeLimits::of_install(&dir.path().join("repo"), &dir.path().join("data"), &home).unwrap();
+    // then
+    assert_eq!(session_settings(&limits).as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn broken_or_unreadable_own_claude_settings_when_limits_are_taken_then_an_error_naming_the_file() {
+    // given: a file that is not JSON, one with a mistyped `env`, then a directory where
+    // the file should be
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, data, home) = (dir.path().join("repo"), dir.path().join("data"), dir.path().join("claude"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("settings.json"), "{not json").unwrap();
+    // when
+    let broken = ClaudeLimits::of_install(&repo, &data, &home).unwrap_err();
+    std::fs::write(home.join("settings.json"), r#"{"env": ["HTTPS_PROXY=http://proxy.example.org"]}"#).unwrap();
+    let mistyped = ClaudeLimits::of_install(&repo, &data, &home).unwrap_err();
+    std::fs::remove_file(home.join("settings.json")).unwrap();
+    std::fs::create_dir(home.join("settings.json")).unwrap();
+    let unreadable = ClaudeLimits::of_install(&repo, &data, &home).unwrap_err();
+    // then: no session that would run without the provider the person set up
+    assert!(broken.0.contains("settings.json is not valid JSON"), "{broken}");
+    assert!(mistyped.0.contains("`env` in") && mistyped.0.contains("is not an object"), "{mistyped}");
+    assert!(unreadable.0.contains("cannot read") && unreadable.0.contains("settings.json"), "{unreadable}");
+    assert!(!data.join("copilot/claude-settings.json").exists());
+}
+
+fn claude_printing(dir: &std::path::Path, version: &str) -> std::path::PathBuf {
+    claude_answering(dir, version)
+}
+
+#[test]
+fn claude_code_when_its_version_is_asked_then_only_one_older_than_the_minimum_is_outdated() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let (major, minor, patch) = CLAUDE_MIN_VERSION;
+    // when / then
+    let older = format!("{major}.{minor}.{}", patch - 1);
+    assert_eq!(outdated_version(&claude_printing(dir.path(), &format!("{older} (Claude Code)"))), Some(older));
+    let minimum = format!("{major}.{minor}.{patch} (Claude Code)");
+    assert_eq!(outdated_version(&claude_printing(dir.path(), &minimum)), None);
+    assert_eq!(outdated_version(&claude_printing(dir.path(), "3.0.0 (Claude Code)")), None);
+    // and an answer of another form, or no program, is not an old version
+    assert_eq!(outdated_version(&claude_printing(dir.path(), "claude next")), None);
+    assert_eq!(outdated_version(&dir.path().join("missing")), None);
+}
+
+#[test]
+fn claude_code_that_never_answers_when_its_version_is_asked_then_it_is_stopped_and_not_outdated() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let claude = claude_printing(dir.path(), "hang");
+    let asked = std::time::Instant::now();
+    // when / then
+    assert_eq!(outdated_version_within(&claude, Duration::from_millis(300)), None);
+    assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+}
+
+#[test]
+fn claude_code_whose_version_was_asked_when_asked_again_then_the_answer_holds_until_the_file_changes() {
+    // given: an old Claude Code, asked once
+    let dir = tempfile::tempdir().unwrap();
+    let claude = claude_printing(dir.path(), "2.1.100 (Claude Code)");
+    assert_eq!(outdated_version_of_file(&claude), Some("2.1.100".to_owned()));
+    // when: it would answer otherwise now, from the same file
+    claude_printing(dir.path(), "3.0.0 (Claude Code)");
+    // then: it is not asked again
+    assert_eq!(outdated_version_of_file(&claude), Some("2.1.100".to_owned()));
+    // and another program under that name is, here one with no version to give
+    std::fs::remove_file(&claude).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", &claude).unwrap();
+    assert_eq!(outdated_version_of_file(&claude), None);
 }
 
 fn settings_file(dir: &std::path::Path, body: &str) -> Rc<AiSettingsFile> {
@@ -163,7 +462,11 @@ fn missing_tool_names_tmux_first_then_the_cli_of_any_copilot_provider() {
     runner.cli_installed = Box::new(|name| name == "codex");
     assert_eq!(runner.missing_tool(), None);
     runner.cli_installed = Box::new(|_| false);
-    assert_eq!(runner.missing_tool(), Some("Claude Code or Codex"));
+    let (major, minor, patch) = CLAUDE_MIN_VERSION;
+    assert_eq!(
+        runner.missing_tool(),
+        Some(format!("Claude Code {major}.{minor}.{patch} or newer, or Codex,").as_str())
+    );
     runner.tmux_installed = Box::new(|| false);
     assert_eq!(runner.missing_tool(), Some("tmux"));
 }

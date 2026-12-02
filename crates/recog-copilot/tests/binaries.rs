@@ -166,17 +166,25 @@ fn relative_data_dir_when_starting_then_named_error_and_status_1() {
     }
 }
 
+/// A `claude` that answers `--version` and otherwise prints its directory and arguments.
+fn fake_claude(dir: &Path, version: &str) {
+    common::claude_answering(dir, &format!("{version} (Claude Code)"));
+}
+
 #[test]
 fn foreground_copilot_when_started_then_claude_runs_in_the_checkout_and_owns_the_exit_code() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    let claude = dir.path().join("claude");
-    std::fs::write(&claude, "#!/bin/sh\npwd -P\nprintf '%s\\n' \"$@\"\nexit 17\n").unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    common::pre_change_settings(&dir.path().join("data"));
+    let (repo, data) = (dir.path().join("repo"), dir.path().join("data"));
+    fake_claude(dir.path(), "2.1.334");
+    common::pre_change_settings(&data);
+    // The person's own Claude Code settings: a gateway, and a mode the session must not inherit.
+    let own = r#"{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example.org"},
+        "permissions": {"defaultMode": "bypassPermissions"}}"#;
+    std::fs::create_dir_all(dir.path().join("claude-home")).unwrap();
+    std::fs::write(dir.path().join("claude-home/settings.json"), own).unwrap();
     let output = command(SUPERVISOR, dir.path())
         .env("PATH", dir.path())
+        .env("CLAUDE_CONFIG_DIR", dir.path().join("claude-home"))
         .args(["foreground", "--repo-root"])
         .arg(&repo)
         .output()
@@ -185,8 +193,63 @@ fn foreground_copilot_when_started_then_claude_runs_in_the_checkout_and_owns_the
     let stdout = text(&output.stdout);
     assert_eq!(stdout.lines().next(), repo.canonicalize().unwrap().to_str());
     assert!(stdout.contains("--agent\ncopilot-session\n"));
+    assert!(stdout.contains("--tools\nRead,Grep,Glob,Skill\n--permission-mode\ndontAsk\n"));
+    let carried = data.join("copilot/claude-settings.json");
+    let home = dir.path().join("claude-home");
+    let limits = format!(
+        "Read(./.claude/settings.local.json)\nRead(/{}/**)\nRead(/{}/**)\n--setting-sources\nproject\n--settings\n{}\n",
+        data.display(),
+        home.display(),
+        carried.display()
+    );
+    assert!(stdout.contains(&limits), "{stdout}");
+    let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(carried).unwrap()).unwrap();
+    assert_eq!(settings["autoMemoryEnabled"], false);
+    assert_eq!(settings["claudeMdExcludes"][0], format!("{}/**", home.display()));
+    assert_eq!(settings["env"], serde_json::json!({"ANTHROPIC_BASE_URL": "https://gateway.example.org"}));
+    assert_eq!(settings.as_object().unwrap().len(), 3, "{settings}");
     assert!(stdout.contains("--strict-mcp-config\n--mcp-config\n"));
     assert!(stdout.ends_with("server:copilot\n"));
+}
+
+#[test]
+fn claude_directory_named_in_the_checkouts_env_when_the_foreground_copilot_is_started_then_claude_runs_with_it() {
+    // given: only the checkout's .env names the Claude Code directory
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, home) = (dir.path().join("repo"), dir.path().join("claude-home"));
+    fake_claude(dir.path(), "2.1.334");
+    common::pre_change_settings(&dir.path().join("data"));
+    let mut command = command(SUPERVISOR, dir.path());
+    std::fs::write(repo.join(".env"), format!("CLAUDE_CONFIG_DIR={}\n", home.display())).unwrap();
+    // when
+    let output = command
+        .env("PATH", dir.path())
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .args(["foreground", "--repo-root"])
+        .arg(&repo)
+        .output()
+        .unwrap();
+    // then: the directory the limits close is the one Claude Code uses
+    assert_eq!(output.status.code(), Some(17), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains(&format!("Read(/{}/**)\n", home.display())), "{}", text(&output.stdout));
+    assert_eq!(std::fs::read_to_string(dir.path().join("config-dir")).unwrap(), format!("{}\n", home.display()));
+}
+
+#[test]
+fn outdated_claude_code_when_the_foreground_copilot_is_started_then_it_is_named_and_no_session_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    fake_claude(dir.path(), "2.1.100");
+    common::pre_change_settings(&dir.path().join("data"));
+    let output = command(SUPERVISOR, dir.path())
+        .env("PATH", dir.path())
+        .env("CLAUDE_CONFIG_DIR", dir.path().join("claude-home"))
+        .args(["foreground", "--repo-root"])
+        .arg(dir.path().join("repo"))
+        .output()
+        .unwrap();
+    assert_ne!(output.status.code(), Some(17));
+    assert!(text(&output.stderr).contains("Claude Code 2.1.100 is older than 2.1.314"), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "");
 }
 
 fn free_port() -> u16 {

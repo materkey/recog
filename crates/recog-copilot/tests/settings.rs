@@ -172,6 +172,21 @@ fn session_environment_keeps_only_the_nonempty_session_keys() {
     assert_eq!(keys, ["PATH", "HOME", "TERM"]);
 }
 
+#[test]
+fn own_claude_directory_when_settings_load_then_the_named_one_or_the_default_and_it_reaches_the_session() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    // when
+    let default = config::load(dir.path(), env(dir.path(), &[("HOME", "/home/me")])).unwrap();
+    let vars = [("HOME", "/home/me"), ("CLAUDE_CONFIG_DIR", "/profiles/work")];
+    let named = config::load(dir.path(), env(dir.path(), &vars)).unwrap();
+    // then
+    assert_eq!(default.claude_home, std::path::Path::new("/home/me/.claude"));
+    assert_eq!(named.claude_home, std::path::Path::new("/profiles/work"));
+    // and the session's own Claude Code reads the directory the supervisor read
+    assert!(named.session_env.contains(&("CLAUDE_CONFIG_DIR".to_owned(), "/profiles/work".to_owned())));
+}
+
 /// A Copilot task with the shipped provider order and Codex settings.
 fn task(enabled: bool, model: &str, effort: &str) -> CopilotTask {
     CopilotTask {

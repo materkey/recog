@@ -18,7 +18,9 @@ pub const DEFAULT_GRACE_S: f64 = 90.0;
 
 /// Environment the transient unit needs but would not inherit (`systemd-run --user`
 /// starts it from the user manager's environment, not the supervisor's).
-pub const SESSION_ENV_KEYS: [&str; 5] = ["PATH", "HOME", "TERM", "SHELL", "LANG"];
+/// `CLAUDE_CONFIG_DIR` is among them so that the session's Claude Code uses the
+/// directory whose settings the supervisor read for it.
+pub const SESSION_ENV_KEYS: [&str; 6] = ["PATH", "HOME", "TERM", "SHELL", "LANG", "CLAUDE_CONFIG_DIR"];
 
 /// The process environment the settings are read from.
 #[derive(Clone, Debug, Default)]
@@ -50,6 +52,8 @@ pub struct Settings {
     pub grace_s: f64,
     pub mcp_url: String,
     pub data_dir: PathBuf,
+    /// The person's own Claude Code directory: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+    pub claude_home: PathBuf,
     pub legacy: LegacyEnv,
     /// `SESSION_ENV_KEYS` with a nonempty value, for `systemd-run --setenv`.
     pub session_env: Vec<(String, String)>,
@@ -80,8 +84,15 @@ pub fn load(repo_root: &Path, env: Env) -> Result<Settings, String> {
         grace_s: config.copilot.grace_s,
         mcp_url: config.copilot.mcp_url,
         data_dir,
+        claude_home: claude_home(&environ),
         legacy,
         session_env,
         from_dotenv,
     })
+}
+
+fn claude_home(environ: &install_config::Environ) -> PathBuf {
+    let set = |key: &str| environ.get(key).filter(|value| !value.is_empty());
+    set("CLAUDE_CONFIG_DIR")
+        .map_or_else(|| Path::new(set("HOME").map_or("", String::as_str)).join(".claude"), PathBuf::from)
 }

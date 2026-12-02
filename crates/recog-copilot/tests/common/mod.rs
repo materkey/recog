@@ -11,6 +11,20 @@ use recog_ai::defaults::DEFAULT_CLAUDE_MODEL;
 use recog_copilot::ai_settings::{CopilotSettings, CopilotTask};
 use recog_copilot::supervisor::{CommandRunner, Error, Runner, Supervisor, TmuxRunner, Tunables};
 
+/// `<dir>/claude`, which answers `--version` with `version_line` (and otherwise prints
+/// its directory and arguments and exits with 17). It links to a script of the
+/// repository instead of being written: Linux refuses to start a file that the fork of a
+/// test running beside it still holds open for writing.
+pub fn claude_answering(dir: &std::path::Path, version_line: &str) -> std::path::PathBuf {
+    let claude = dir.join("claude");
+    if claude.symlink_metadata().is_err() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude/claude");
+        std::os::unix::fs::symlink(script, &claude).unwrap();
+    }
+    std::fs::write(dir.join("version"), format!("{version_line}\n")).unwrap();
+    claude
+}
+
 /// The settings file of an installation from before the AI functions level: no
 /// `access`, so the Copilot runs at the automatic level.
 pub fn pre_change_settings(data_dir: &std::path::Path) {
