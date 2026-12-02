@@ -177,6 +177,28 @@ def test_privacy_on_when_a_mode_runs_then_no_real_name_appears_in_the_output(
     assert [name for name in REAL_NAMES if name in out + err] == []
 
 
+def test_privacy_set_off_when_searching_text_then_real_names_are_printed_without_a_notice(
+    data_dir, capsys, monkeypatch
+):
+    set_privacy(data_dir, '{"enabled": false}')
+    code, out, err = run(capsys, monkeypatch, "--text", "hello|morning", "--json")
+    assert code == 0
+    assert speakers(out) == ["Carol", "Alice"]
+    assert "Privacy" not in err
+
+
+def test_privacy_set_off_when_listing_meetings_then_real_participants_are_printed_without_a_notice(
+    data_dir, capsys, monkeypatch
+):
+    set_privacy(data_dir, '{"enabled": false}')
+    code, out, err = run(capsys, monkeypatch, "--list-meetings", "--json")
+    assert code == 0
+    participants = {row["id"]: row["participants"] for row in json.loads(out)}
+    assert sorted(participants[FIRST]) == ["Alice", "Carol", "Dave", "Robert", "Система"]
+    assert sorted(participants[SECOND]) == ["Alice", "Carol"]
+    assert "Privacy" not in err
+
+
 @pytest.mark.parametrize("argv", [["--speaker", "Alice"], ["--list-speakers"]])
 def test_privacy_on_when_searching_by_speaker_then_it_refuses_and_prints_nothing(
     data_dir, capsys, monkeypatch, argv

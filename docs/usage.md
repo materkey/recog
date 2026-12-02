@@ -291,8 +291,9 @@ names written or spoken inside them. Saved recordings retain their original
 labels, and enabling Privacy cannot retract context already sent to an agent.
 Privacy changes only what these paths hand out: an agent that reads the meeting
 files under the data directory itself, or runs `recog meetings`, sees the real
-names. A copy of the skill installed with `npx skills add` before 2026-12-01
-ignores the setting until the README's install command is run again.
+names. A copy of the skill installed with `npx skills add` does not update
+itself: one whose `SKILL.md` has no Privacy section ignores the setting until the
+README's install command is run again.
 
 All four units — including the copilot supervisor — are installed everywhere;
 there is no separate flag. **AI-функции** in **Settings → Промпты и модели**
