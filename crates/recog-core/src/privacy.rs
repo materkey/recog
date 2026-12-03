@@ -181,6 +181,14 @@ fn alias(names: &mut Map, name: Option<&Value>) -> String {
     }
 }
 
+/// The segment's `speaker`, and its `speaker_id` when it has one, set to the alias.
+fn set_speaker(segment: &mut Map, masked: &str) {
+    segment.insert("speaker", Value::from(masked));
+    if segment.contains_key("speaker_id") {
+        segment.insert("speaker_id", Value::from(masked));
+    }
+}
+
 /// The speakers of every segment list, system events left as they are.
 fn mask_segments(result: &mut Map, names: &mut Map) {
     for key in ["recent_segments", "new_segments", "segments"] {
@@ -191,12 +199,42 @@ fn mask_segments(result: &mut Map, names: &mut Map) {
                 continue;
             }
             let masked = alias(names, segment.get("speaker"));
-            segment.insert("speaker", Value::from(masked.as_str()));
-            if segment.contains_key("speaker_id") {
-                segment.insert("speaker_id", Value::from(masked));
-            }
+            set_speaker(segment, &masked);
         }
     }
+}
+
+/// A row Recog wrote about the recording rather than a speaker's words: a session
+/// event, or a marker such as a capture loss (`speaker_id` `__system__`).
+fn is_system_row(row: &Value) -> bool {
+    row.get("speaker_id").and_then(Value::as_str) == Some("__system__")
+        || row.get("event_type").is_some_and(Value::truthy)
+}
+
+/// The aliases of one meeting's speakers: `speaker_<n>` in order of first appearance
+/// over the given rows, system rows and missing, empty or non-text names left out (the
+/// rule of the recog-meetings skill's `search_meetings.py`).
+#[must_use]
+pub fn meeting_aliases(rows: &[Value]) -> Map {
+    let mut names = Map::new();
+    for row in rows.iter().filter(|row| !is_system_row(row)) {
+        alias(&mut names, row.get("speaker"));
+    }
+    names
+}
+
+/// The row with its speaker (and `speaker_id`) replaced by the meeting's alias,
+/// `speaker_?` for a name the aliases do not hold; system rows as they are.
+#[must_use]
+pub fn mask_row(row: &Value, aliases: &Map) -> Value {
+    let mut masked = row.clone();
+    let Some(segment) = masked.as_object_mut().filter(|_| !is_system_row(row)) else {
+        return masked;
+    };
+    let name = row.get("speaker").and_then(Value::as_str).unwrap_or("");
+    let alias = aliases.get(name).map_or_else(|| "speaker_?".to_owned(), Value::py_str);
+    set_speaker(segment, &alias);
+    masked
 }
 
 /// `recent_context` rebuilt from the masked segments, or its own lines aliased.
@@ -414,5 +452,68 @@ mod tests {
         let mut privacy = CopilotPrivacy::new(store);
         // when / then
         assert_eq!(privacy.apply(&Map::new()), Err(PrivacyError::Invalid("Invalid privacy setting".into())));
+    }
+
+    fn rows(lines: &[&str]) -> Vec<Value> {
+        lines.iter().map(|line| pyjson::loads(line).unwrap()).collect()
+    }
+
+    const CAPTURE_LOST: &str = r#"{"speaker": "Система", "speaker_id": "__system__", "text": "Потерян звук"}"#;
+    const PAUSED: &str = r#"{"speaker": "Система", "text": "Сессия", "event_type": "session_pause"}"#;
+
+    #[test]
+    fn rows_of_a_meeting_when_aliased_then_numbered_by_first_appearance() {
+        // given
+        let rows = rows(&[
+            r#"{"speaker": "Alice", "speaker_id": "Alice"}"#,
+            r#"{"speaker": "Bob"}"#,
+            r#"{"speaker": "Alice"}"#,
+            CAPTURE_LOST,
+            PAUSED,
+            r#"{"speaker": ""}"#,
+            r#"{"speaker": "Carol"}"#,
+        ]);
+        // when
+        let aliases = meeting_aliases(&rows);
+        // then
+        assert_eq!(aliases, object(r#"{"Alice": "speaker_0", "Bob": "speaker_1", "Carol": "speaker_2"}"#));
+    }
+
+    #[test]
+    fn a_known_name_when_masked_then_speaker_and_its_id_aliased() {
+        // given
+        let aliases = object(r#"{"Alice": "speaker_0"}"#);
+        let row = pyjson::loads(r#"{"id": 3, "speaker": "Alice", "speaker_id": "Alice", "text": "да"}"#).unwrap();
+        // when
+        let masked = mask_row(&row, &aliases);
+        // then
+        assert_eq!(
+            masked,
+            pyjson::loads(r#"{"id": 3, "speaker": "speaker_0", "speaker_id": "speaker_0", "text": "да"}"#).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_system_row_when_masked_then_unchanged() {
+        // given
+        let aliases = object(r#"{"Система": "speaker_0"}"#);
+        for row in rows(&[CAPTURE_LOST, PAUSED]) {
+            // when
+            let masked = mask_row(&row, &aliases);
+            // then
+            assert_eq!(masked, row);
+        }
+    }
+
+    #[test]
+    fn an_unknown_name_when_masked_then_speaker_question_mark() {
+        // given
+        let aliases = object(r#"{"Alice": "speaker_0"}"#);
+        let row = pyjson::loads(r#"{"speaker": "Dave", "speaker_id": "Dave", "text": "привет"}"#).unwrap();
+        // when
+        let masked = mask_row(&row, &aliases);
+        // then
+        assert_eq!(masked.get("speaker"), Some(&Value::from("speaker_?")));
+        assert_eq!(masked.get("speaker_id"), Some(&Value::from("speaker_?")));
     }
 }
