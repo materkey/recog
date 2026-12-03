@@ -42,6 +42,7 @@ meetings/
 /ai-settings.lock
 /privacy.json
 /copilot/
+/context/
 /golden/
 /desktop/
 /backups/
