@@ -19,7 +19,10 @@ reasoning.
   `recog context detach <cursor>` closes it early. Each read follows the AI
   functions level (`manual` or `automatic`) and the Privacy setting as they
   are at that moment. Cursors live under `<data dir>/context/`. Run
-  `cargo setup` to install the new `bin/recog`.
+  `cargo setup` to install the new `bin/recog`. The `recog-meetings` skill now
+  does this when you say «подключись к текущей встрече» in a chat; a copy of the
+  skill installed with `npx skills add` learns it only when the README's install
+  command is run again.
 - **Element Call names its speakers again.** Since Element Call 0.28.1 (Element
   Web 1.12.35 embeds 0.28.2) no component receives the LiveKit room the
   extension looked for, so the extension never saw who was talking: a remote

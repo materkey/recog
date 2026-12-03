@@ -277,11 +277,58 @@ Claude. The transcript goes to the model with real speaker names even when **Pri
 is on, and a meeting over 300,000 characters reaches it only by its end, which the
 answer then says.
 
+## Following a call in an agent's chat
+
+An agent you are already talking to in a terminal (Claude Code, Codex or another local
+agent with the `recog-meetings` skill and the `recog` command) can follow the call
+that is on now, so that a question asked during or after it is answered with both
+what you discussed before and what was said in the call:
+
+- `recog context attach` ties a new cursor to the current conference and starts
+  after what has been said so far. Each chat keeps its own cursor.
+- `recog context read <cursor>` prints what was said since the last read, a
+  `corrected` line for a row read before whose text the refine pass changed, and the
+  lines of lost or recovered audio. The agent runs it before answering each message,
+  not between messages, so a quiet chat stays quiet and the end of a call costs
+  nothing.
+- `recog context detach <cursor>` stops following before the call ends.
+
+A cursor follows one call. Reading stops at the first time the recording of that call
+was closed after the cursor attached: you left the room, or the page was reloaded or
+the service restarted during the call, even when Recog later reopened the same meeting
+for a new call in that room. The read that reaches it prints `status: ended`, with
+`reopened: yes` when the meeting was reopened, and closes the cursor; to follow the
+next call, say «подключись» again.
+
+Every attach and read follows **AI-функции** (**Только по кнопке** or higher) and
+**Privacy** as they are at that moment: with AI functions off the command refuses, and
+with Privacy on speakers appear as `speaker_N`, each keeping its number for as long as
+the cursor lives. The cursors are small files under `<data dir>/context/`; one nobody
+read for a week is removed by the next attach.
+
+An example, in a chat opened before the meeting:
+
+```text
+You:   Для релиза два варианта: A — выпустить в пятницу без новой оплаты,
+       B — подождать неделю и выпустить вместе с ней. Что думаешь?
+Agent: (сравнивает варианты)
+       … звонок начался …
+You:   подключись к текущей встрече
+Agent: Слежу за звонком «Релиз», курсор 3f9c2a7d1e0b4c58.
+       … звонок идёт, чат молчит; звонок закончился …
+You:   Что мы в итоге решили?
+Agent: (дочитывает остаток звонка: status: ended)
+       Решили вариант B: в конце Alice сказала «переносим на неделю, выпускаем
+       вместе с оплатой». Это совпадает с твоим доводом про поддержку. Звонок
+       закончился, курсор закрыт.
+```
+
 ## Copilot
 
 The **Privacy** toggle in the live and meeting views replaces speaker names with
 `speaker_N` in Copy/Export, in Copilot MCP transcript snapshots, queued events
-and push notifications, and in the output of the `recog-meetings` search skill,
+and push notifications, in `recog context read`, and in the output of the
+`recog-meetings` search skill,
 which numbers the speakers of each meeting separately and refuses its searches by
 speaker name while Privacy is on. MCP receives a masked user profile with no real-name
 aliases. The setting is shared across browsers and persisted in `privacy.json`
