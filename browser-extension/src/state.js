@@ -34,6 +34,9 @@ export const state = {
 
   currentMeetingUrl: null,
   currentMeetingId: null,
+  // The meeting the transcript lines came from; a join rejection clears
+  // currentMeetingId but not this.
+  transcriptMeetingId: null,
   meetingCheckInterval: null,
 
   debugPanelElement: null,

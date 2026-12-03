@@ -38,6 +38,7 @@ function resetState() {
   state.copilotContentElement = null;
   state.originalChatContent = null;
   state.currentMeetingId = null;
+  state.transcriptMeetingId = null;
   state.autoScrollEnabled = true;
   state.privacyMode = false;
   state.bioRead = {
@@ -276,6 +277,51 @@ describe('handleTranscriptHistory and handleNewMeeting', () => {
 
     expect(state.currentMeetingId).toBe('m1');
     expect(state.transcriptLines).toEqual([{ speaker: 'A', text: 'kept' }]);
+  });
+
+  test('lines of meeting A - an empty history of meeting B - clears them', () => {
+    buildKtalkPanel();
+    ui.handleTranscriptHistory({ meeting_id: 'A', segments: [{ speaker: 'A', text: 'x', ts_display: '10:00:00' }] });
+    expect(document.querySelectorAll('.ktalk-msg')).toHaveLength(1);
+
+    ui.handleTranscriptHistory({ meeting_id: 'B', segments: [] });
+
+    expect(state.transcriptLines).toEqual([]);
+    expect(document.querySelectorAll('.ktalk-msg')).toHaveLength(0);
+  });
+
+  test('lines of meeting A and a refused join - an empty history of meeting B - clears them', () => {
+    buildKtalkPanel();
+    ui.handleTranscriptHistory({ meeting_id: 'A', segments: [{ speaker: 'A', text: 'x', ts_display: '10:00:00' }] });
+    state.currentMeetingId = null;
+
+    ui.handleTranscriptHistory({ meeting_id: 'B', segments: [] });
+
+    expect(state.transcriptLines).toEqual([]);
+    expect(document.querySelectorAll('.ktalk-msg')).toHaveLength(0);
+  });
+
+  test('a refused join and a live line of meeting B - an empty history of B - keeps the line', () => {
+    buildKtalkPanel();
+    ui.handleTranscriptHistory({ meeting_id: 'A', segments: [] });
+    state.currentMeetingId = null;
+    ui.handleTranscript({ meeting_id: 'B', speaker: 'B', text: 'y', timestamp: '10:00:01' });
+
+    ui.handleTranscriptHistory({ meeting_id: 'B', segments: [] });
+
+    expect(state.transcriptLines.map((line) => line.text)).toEqual(['y']);
+  });
+
+  test('floating panel with a line of meeting A and a refused join - a live line of B - shows and keeps only B', () => {
+    isJitsiPlatformMock.mockReturnValue(true);
+    vas3k.createFloatingPanel();
+    ui.handleTranscriptHistory({ meeting_id: 'A', segments: [{ speaker: 'A', text: 'x', ts_display: '10:00:00' }] });
+    state.currentMeetingId = null;
+
+    ui.handleTranscript({ meeting_id: 'B', speaker: 'B', text: 'y', timestamp: '10:00:01' });
+
+    expect([...document.querySelectorAll('.jitsi-transcript-text')].map((el) => el.textContent.trim())).toEqual(['y']);
+    expect(state.transcriptLines.map((line) => line.text)).toEqual(['y']);
   });
 
   test('a sparse history segment - restored - fills the defaults', () => {

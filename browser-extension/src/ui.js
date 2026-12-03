@@ -1692,11 +1692,20 @@ function renderAllTranscriptLines() {
 export function handleTranscriptHistory(data) {
   console.log('[KTalk Transcript] Received history:', data?.segments?.length || 0, 'segments');
 
+  const otherMeeting = !!data?.meeting_id && !!state.transcriptMeetingId && data.meeting_id !== state.transcriptMeetingId;
   if (data && data.meeting_id) {
     state.currentMeetingId = data.meeting_id;
+    state.transcriptMeetingId = data.meeting_id;
   }
 
   if (!data?.segments || data.segments.length === 0) {
+    // Another meeting with nothing said yet: the previous meeting's lines go
+    // (a reconnect can bring it without new_meeting).
+    if (otherMeeting) {
+      state.transcriptLines = [];
+      renderAllTranscriptLines();
+      dispatchTranscriptUpdate();
+    }
     return;
   }
 
@@ -1712,6 +1721,7 @@ export function handleNewMeeting(data) {
   console.log('[KTalk Transcript] New meeting:', data?.meeting_id);
 
   state.currentMeetingId = data && data.meeting_id ? data.meeting_id : null;
+  state.transcriptMeetingId = state.currentMeetingId;
   state.transcriptLines = [];
   if (isJitsiPlatform()) {
     clearVas3kTranscript();
@@ -1843,6 +1853,17 @@ function pushTranscriptLine(line) {
   }
 }
 
+// The lines are one meeting's: a live line of another known meeting (a tab
+// whose join was refused still receives them) starts the buffer again.
+function takeTranscriptFor(meetingId) {
+  if (!meetingId || meetingId === state.transcriptMeetingId) return;
+  if (state.transcriptMeetingId) {
+    state.transcriptLines = [];
+    renderAllTranscriptLines();
+  }
+  state.transcriptMeetingId = meetingId;
+}
+
 export function handleTranscript(data) {
   // Drop segments produced from a sibling tab's audio when two KTalk
   // tabs are open at the same time. Mirrors the cross-meeting guard in
@@ -1857,6 +1878,7 @@ export function handleTranscript(data) {
     return;
   }
 
+  takeTranscriptFor(data.meeting_id);
   const newLine = buildLiveTranscriptLine(data);
   const prev = lastTranscriptLine();
   if (data.is_continuation && prev && continuesLine(prev, newLine)) {
