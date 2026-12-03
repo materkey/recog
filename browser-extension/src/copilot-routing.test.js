@@ -50,7 +50,6 @@ function resetCopilotState() {
   state.copilotLastProactiveAt = 0;
   state.copilotContentElement = null;
   state.transcriptContentElement = null;
-  state.originalChatContent = null;
   state.isCopilotActive = false;
   state.copilotUnread = false;
   state.vas3kActiveView = 'transcript';

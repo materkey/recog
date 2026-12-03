@@ -36,7 +36,6 @@ function resetState() {
   state.transcriptLines = [];
   state.transcriptContentElement = null;
   state.copilotContentElement = null;
-  state.originalChatContent = null;
   state.currentMeetingId = null;
   state.transcriptMeetingId = null;
   state.autoScrollEnabled = true;
@@ -301,6 +300,18 @@ describe('handleTranscriptHistory and handleNewMeeting', () => {
     expect(document.querySelectorAll('.ktalk-msg')).toHaveLength(0);
   });
 
+  test('lines of meeting A and a refused join - the panel is rebuilt - it does not show them', () => {
+    buildKtalkPanel();
+    ui.handleTranscriptHistory({ meeting_id: 'A', segments: [{ speaker: 'A', text: 'x', ts_display: '10:00:00' }] });
+    state.currentMeetingId = null;
+    document.body.innerHTML = '';
+    state.transcriptContentElement = null;
+
+    buildKtalkPanel();
+
+    expect(document.querySelectorAll('.ktalk-msg')).toHaveLength(0);
+  });
+
   test('a refused join and a live line of meeting B - an empty history of B - keeps the line', () => {
     buildKtalkPanel();
     ui.handleTranscriptHistory({ meeting_id: 'A', segments: [] });
@@ -309,6 +320,21 @@ describe('handleTranscriptHistory and handleNewMeeting', () => {
 
     ui.handleTranscriptHistory({ meeting_id: 'B', segments: [] });
 
+    expect(state.transcriptLines.map((line) => line.text)).toEqual(['y']);
+  });
+
+  test('lines of meeting A, a refused join and a live line of B - the panel is rebuilt after an empty history of B - only B shows', () => {
+    buildKtalkPanel();
+    ui.handleTranscriptHistory({ meeting_id: 'A', segments: [{ speaker: 'A', text: 'x', ts_display: '10:00:00' }] });
+    state.currentMeetingId = null;
+    ui.handleTranscript({ meeting_id: 'B', speaker: 'B', text: 'y', timestamp: '10:00:01' });
+    ui.handleTranscriptHistory({ meeting_id: 'B', segments: [] });
+    document.body.innerHTML = '';
+    state.transcriptContentElement = null;
+
+    buildKtalkPanel();
+
+    expect([...document.querySelectorAll('.ktalk-msg')].map((el) => el.textContent)).toEqual([expect.stringContaining('y')]);
     expect(state.transcriptLines.map((line) => line.text)).toEqual(['y']);
   });
 

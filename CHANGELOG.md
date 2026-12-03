@@ -18,6 +18,12 @@ reasoning.
   Unknown when there were several. It now reaches the room through Element
   Call's call view. Rebuild and reload the
   extension: `cargo setup`, then Reload in `chrome://extensions`.
+- **KTalk's chat tabs stay visible while Recog is open.** KTalk now draws the
+  chat's tabs inside the chat itself, and the extension hid the whole chat when
+  Recog opened, so the tabs vanished and there was no way back to the chat.
+  Recog now replaces only the messages under the tabs, and with Follow on,
+  opening the transcript shows the newest line. Rebuild and reload the
+  extension: `cargo setup`, then Reload in `chrome://extensions`.
 
 ## 2026-12-02
 

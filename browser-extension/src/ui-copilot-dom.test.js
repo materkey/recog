@@ -43,7 +43,6 @@ function reset() {
   state.copilotContentElement = null;
   state.transcriptContentElement = null;
   state.isCopilotActive = false;
-  state.originalChatContent = null;
   state.transcriptLines = [];
   state.currentMeetingId = null;
   state.wsConnected = false;

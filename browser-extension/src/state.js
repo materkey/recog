@@ -17,7 +17,6 @@ export const constants = {
 
 export const state = {
   transcriptContentElement: null,
-  originalChatContent: null,
 
   speakerHistory: [],
   currentSpeaker: null,

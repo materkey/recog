@@ -86,10 +86,19 @@ export function injectStyles() {
         display: none;
         flex-direction: column;
         height: 100%;
+        /* In the chat's screen card (a flex column) it gives up the header's height. */
+        flex: 1 1 auto;
+        min-height: 0;
         background: rgb(45, 45, 45);
       }
       .ktalk-ai-panel.active {
         display: flex;
+      }
+      /* The open panel hides the chat beside it, but not the header holding the
+         tabs. A rule rather than a remembered element: KTalk may replace the chat
+         while the panel is open. */
+      .slide-menu-wrapper :has(> .ktalk-ai-panel.active) > :not(.ktalk-ai-panel):not(:has(.tl-tabset__content)) {
+        display: none !important;
       }
       .ktalk-ai-subnav {
         display: flex;
@@ -684,8 +693,13 @@ export function injectStyles() {
 
 // The Members sidebar reuses .slide-menu-wrapper with its own tabset and
 // .content (one of them in the header), so only chat-widget identifies the chat.
+// Since December 2026 the chat's tabs are in the header of chat-widget's own
+// screen card (`screen-header` beside `.nav-screen-card__body`): Recog's panel
+// goes into that card, so hiding the chat leaves the tabs in place.
 function getKtalkChatContentArea() {
-  return document.querySelector('.slide-menu-wrapper chat-widget')?.parentElement ?? null;
+  const chat = document.querySelector('.slide-menu-wrapper chat-widget');
+  if (!chat) return null;
+  return chat.querySelector('.tl-tabset__content')?.closest('.nav-screen-card') ?? chat.parentElement;
 }
 
 export function getKtalkChatTabs() {
@@ -700,7 +714,26 @@ export function removeKtalkUi() {
   document.querySelectorAll('.ktalk-ai-tab-wrapper, .ktalk-ai-panel').forEach(el => el.remove());
   state.transcriptContentElement = null;
   state.copilotContentElement = null;
-  state.originalChatContent = null;
+}
+
+// KTalk redraws its sidebar in parts. Drops Recog's tabs and panels left outside
+// the chat's current tabs and content area.
+export function removeStrayKtalkUi() {
+  const tabs = getKtalkChatTabs();
+  const area = getKtalkChatContentArea();
+  document.querySelectorAll('.ktalk-ai-tab-wrapper').forEach((el) => {
+    if (el.parentElement !== tabs) el.remove();
+  });
+  document.querySelectorAll('.ktalk-ai-panel').forEach((el) => {
+    if (el.parentElement !== area) el.remove();
+  });
+}
+
+// A redraw can take the tab or the panel without the other: the open view is
+// the one the panel shows, and the tab and the Copilot flag follow it.
+export function syncAiViewWithPanel() {
+  const panel = document.querySelector('.ktalk-ai-panel.active');
+  applyActiveView(panel?.querySelector('.ktalk-ai-subtab.active')?.dataset.view ?? null);
 }
 
 export function addAiTab() {
@@ -733,14 +766,6 @@ export function addAiTab() {
   return true;
 }
 
-function captureOriginalChatContent(contentArea) {
-  if (state.originalChatContent && document.body.contains(state.originalChatContent)) return;
-  const first = contentArea.firstElementChild;
-  if (first && !first.classList.contains('ktalk-ai-panel')) {
-    state.originalChatContent = first;
-  }
-}
-
 function activateSubView(view) {
   if (view === 'copilot') {
     activateCopilotTab();
@@ -751,8 +776,6 @@ function activateSubView(view) {
 
 function ensureAiPanelBody(contentArea) {
   if (!contentArea) return null;
-
-  captureOriginalChatContent(contentArea);
 
   let panel = contentArea.querySelector('.ktalk-ai-panel');
   if (!panel) {
@@ -870,6 +893,9 @@ export function createTranscriptContent() {
   setupBioReadControls(state.transcriptContentElement);
 
   panelBody.appendChild(state.transcriptContentElement);
+  // Rebuilt after KTalk redrew the sidebar: show the lines already received,
+  // unless they belong to another meeting than this tab's (a refused join).
+  if (state.transcriptMeetingId === state.currentMeetingId) updateTranscriptUI();
 
   console.log('[KTalk Transcript] Content element created');
   return state.transcriptContentElement;
@@ -1533,9 +1559,6 @@ function setAiPanelView(view, isAnyActive) {
 }
 
 function setAiContentVisibility(isTranscript, isCopilot) {
-  if (state.originalChatContent) {
-    state.originalChatContent.style.display = isTranscript || isCopilot ? 'none' : '';
-  }
   if (state.transcriptContentElement) {
     state.transcriptContentElement.classList.toggle('active', isTranscript);
   }
@@ -1553,10 +1576,12 @@ function rememberAiView(view) {
   }
 }
 
-function setActiveView(view) {
+// Shows `view` (or the chat for null) without remembering it as the user's choice.
+function applyActiveView(view) {
   const isTranscript = view === 'transcript';
   const isCopilot = view === 'copilot';
   const isAnyActive = isTranscript || isCopilot;
+  const transcriptWasShown = !!state.transcriptContentElement?.classList.contains('active');
 
   setAiTabActive(isAnyActive);
   setAiPanelView(view, isAnyActive);
@@ -1564,8 +1589,21 @@ function setActiveView(view) {
 
   state.isCopilotActive = isCopilot;
 
-  if (isAnyActive) rememberAiView(view);
   if (isCopilot) setCopilotUnread(false);
+  if (isTranscript && !transcriptWasShown) followToLatest();
+}
+
+function setActiveView(view) {
+  applyActiveView(view);
+  if (view === 'transcript' || view === 'copilot') rememberAiView(view);
+}
+
+// With Follow on, a transcript shown again starts at the newest line: lines
+// drawn while it was hidden had no height to scroll by.
+function followToLatest() {
+  if (!state.autoScrollEnabled) return;
+  const container = state.transcriptContentElement?.querySelector('.ktalk-transcript-messages');
+  if (container) container.scrollTop = container.scrollHeight;
 }
 
 function setCopilotUnread(unread) {

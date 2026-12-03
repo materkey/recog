@@ -55,7 +55,6 @@ function resetCopilotState() {
   state.copilotLastProactiveAt = 0;
   state.copilotContentElement = null;
   state.isCopilotActive = false;
-  state.originalChatContent = null;
   state.transcriptLines = [];
 }
 
