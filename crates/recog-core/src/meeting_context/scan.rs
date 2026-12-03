@@ -67,15 +67,17 @@ pub enum CallState {
 }
 
 /// One read: the delivered rows that changed (as they are now), the new rows, whether
-/// the call is over, whether a further page waits, the time of the row that closed the
-/// call, and the position after this read.
+/// the call is over, whether a further page waits, once it is over when the call
+/// stopped (see [`scan`]) and whether the meeting has been opened again since, and the
+/// position after this read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scan {
     pub corrections: Vec<Value>,
     pub rows: Vec<Value>,
     pub state: CallState,
     pub more: bool,
-    pub boundary_ts: Option<String>,
+    pub stopped: Option<String>,
+    pub reopened: bool,
     pub position: Position,
 }
 
@@ -101,11 +103,12 @@ impl Page {
     }
 }
 
+fn event_of(row: &Option<Value>) -> Option<&str> {
+    row.as_ref()?.get("event_type")?.as_str()
+}
+
 fn is_boundary(row: &Option<Value>) -> bool {
-    row.as_ref()
-        .and_then(|r| r.get("event_type"))
-        .and_then(Value::as_str)
-        .is_some_and(|event| BOUNDARY_EVENTS.contains(&event))
+    event_of(row).is_some_and(|event| BOUNDARY_EVENTS.contains(&event))
 }
 
 /// The index of the row that closes the call, if one is written at or after `start`.
@@ -169,17 +172,40 @@ fn ts_of(rows: &[Option<Value>], index: usize) -> Option<String> {
     rows[index].as_ref()?.get("ts")?.as_str().map(str::to_owned)
 }
 
+/// How the boundary row at `index` closes the call.
+struct Close {
+    over: bool,
+    reopened: bool,
+    stopped: Option<String>,
+}
+
+/// A resume closes the call at once: the meeting ended without a pause and was opened
+/// again, and its end went with the cleared `ended_at`, so the call stopped at its last
+/// row. A pause closes it once the meeting is ended or a resume follows: a pause alone
+/// in an open meeting is a leave whose `ended_at` is still being written, or a reopen
+/// whose resume is, and the next read tells which.
+fn close_at(rows: &[Option<Value>], index: usize, ended: bool) -> Close {
+    if event_of(&rows[index]) == Some("session_resume") {
+        let stopped = index.checked_sub(1).and_then(|last| ts_of(rows, last));
+        return Close { over: true, reopened: true, stopped };
+    }
+    let reopened = rows[index + 1..].iter().any(|row| event_of(row) == Some("session_resume"));
+    Close { over: ended || reopened, reopened, stopped: ts_of(rows, index) }
+}
+
 /// Reads one page of the call a cursor follows. `ended` is whether the meeting's meta,
-/// read before the transcript, has `ended_at`. The call ends at the first
+/// read before the transcript, has `ended_at`. The call's rows end at the first
 /// `session_pause` or `session_resume` at or after `start` (that row excluded) or, with
-/// neither, at the end of the rows of an ended meeting. Corrections come first, then
-/// new rows, within `budget` by [`row_cost`]; `state` is `Ended` only when the call is
-/// over and nothing is left for a further page. `next` never passes the end of the
-/// call, so a transcript shorter than the position delivers nothing new.
+/// neither, at the end of the rows; the call is over as [`close_at`] says, or with no
+/// such row once the meeting is ended. Corrections come first, then new rows, within
+/// `budget` by [`row_cost`]; `state` is `Ended` only when the call is over and nothing
+/// is left for a further page. `next` never passes the end of the call's rows, so a
+/// transcript shorter than the position delivers nothing new.
 #[must_use]
 pub fn scan(rows: &[Option<Value>], ended: bool, position: &Position, budget: usize) -> Scan {
     let start = position.start;
     let boundary = boundary_of(rows, start);
+    let close = boundary.map_or(Close { over: ended, reopened: false, stopped: None }, |b| close_at(rows, b, ended));
     let end = boundary.unwrap_or(rows.len()).max(start);
     let next = position.next.clamp(start, end);
     let mut seen = position.seen.clone();
@@ -187,13 +213,14 @@ pub fn scan(rows: &[Option<Value>], ended: bool, position: &Position, budget: us
     let corrections = corrections(rows, start, next, &mut seen, &mut page);
     let (rows_out, next) = new_rows(rows, next, end, &mut seen, &mut page);
     let more = page.full;
-    let over = (boundary.is_some() || ended) && !more;
+    let over = close.over && !more;
     Scan {
         corrections,
         rows: rows_out,
         state: if over { CallState::Ended } else { CallState::Live },
         more,
-        boundary_ts: boundary.filter(|_| over).and_then(|index| ts_of(rows, index)),
+        stopped: close.stopped.filter(|_| over),
+        reopened: close.reopened && over,
         position: Position { start, next, seen },
     }
 }
@@ -267,24 +294,51 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_after_attach_when_scanned_then_rows_up_to_it_and_ended() {
+    fn a_pause_after_attach_in_an_ended_meeting_when_scanned_then_rows_up_to_it_and_ended() {
         let rows = [row(1, "A", "a"), row(2, "B", "b"), marker(3, "session_pause"), row(4, "C", "c")];
+
+        let scan = scan(&rows, true, &at(1, 1), usize::MAX);
+
+        assert_eq!(ids(&scan.rows), [2]);
+        assert_eq!(scan.state, CallState::Ended);
+        assert_eq!(scan.stopped, ts(&rows, 2));
+        assert!(!scan.reopened);
+    }
+
+    #[test]
+    fn a_pause_while_the_meeting_is_open_when_scanned_then_live_until_its_end_is_written() {
+        let rows = [row(1, "A", "a"), row(2, "B", "b"), marker(3, "session_pause")];
+
+        let scan = scan(&rows, false, &at(1, 1), usize::MAX);
+
+        assert_eq!(ids(&scan.rows), [2]);
+        assert_eq!(scan.state, CallState::Live);
+        assert_eq!(scan.stopped, None);
+        assert!(!scan.reopened);
+    }
+
+    #[test]
+    fn a_pause_then_a_resume_when_scanned_then_ended_at_the_pause_and_reopened() {
+        let rows = [row(1, "A", "a"), row(2, "B", "b"), marker(3, "session_pause"), marker(4, "session_resume")];
 
         let scan = scan(&rows, false, &at(1, 1), usize::MAX);
 
         assert_eq!(ids(&scan.rows), [2]);
         assert_eq!(scan.state, CallState::Ended);
-        assert_eq!(scan.boundary_ts, ts(&rows, 2));
+        assert_eq!(scan.stopped, ts(&rows, 2));
+        assert!(scan.reopened);
     }
 
     #[test]
-    fn a_resume_without_pause_when_scanned_then_it_is_the_end() {
+    fn a_resume_without_pause_when_scanned_then_it_is_the_end_stopped_at_the_last_row_before_it() {
         let rows = [row(1, "A", "a"), row(2, "B", "b"), marker(3, "session_resume"), row(4, "C", "c")];
 
         let scan = scan(&rows, false, &at(1, 1), usize::MAX);
 
         assert_eq!(ids(&scan.rows), [2]);
         assert_eq!(scan.state, CallState::Ended);
+        assert_eq!(scan.stopped, ts(&rows, 1));
+        assert!(scan.reopened);
     }
 
     #[test]
@@ -302,7 +356,7 @@ mod tests {
 
         assert_eq!(ids(&scan.rows), [2]);
         assert_eq!(scan.state, CallState::Ended);
-        assert_eq!(scan.boundary_ts, ts(&rows, 2));
+        assert_eq!(scan.stopped, ts(&rows, 1));
     }
 
     #[test]
@@ -313,7 +367,7 @@ mod tests {
 
         assert_eq!(ids(&scan.rows), [3]);
         assert_eq!(scan.state, CallState::Live);
-        assert_eq!(scan.boundary_ts, None);
+        assert_eq!(scan.stopped, None);
     }
 
     #[test]

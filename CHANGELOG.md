@@ -11,6 +11,15 @@ reasoning.
 
 ### Changed
 
+- **`recog context` lets an agent's chat follow the current call.**
+  `recog context attach` ties a cursor to the conference that is on now and
+  starts after what has been said so far; `recog context read <cursor>` prints
+  what was said, corrected or lost since the last read, and `status: ended`
+  once that call is over, after which the cursor is closed;
+  `recog context detach <cursor>` closes it early. Each read follows the AI
+  functions level (`manual` or `automatic`) and the Privacy setting as they
+  are at that moment. Cursors live under `<data dir>/context/`. Run
+  `cargo setup` to install the new `bin/recog`.
 - **Element Call names its speakers again.** Since Element Call 0.28.1 (Element
   Web 1.12.35 embeds 0.28.2) no component receives the LiveKit room the
   extension looked for, so the extension never saw who was talking: a remote

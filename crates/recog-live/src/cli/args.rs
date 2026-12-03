@@ -51,6 +51,14 @@ pub struct MeetingsArgs {
     pub refresh_cache: bool,
 }
 
+/// `recog context attach | read <cursor> | detach <cursor>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextArgs {
+    Attach,
+    Read(String),
+    Detach(String),
+}
+
 /// `recog replay`'s arguments.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReplayArgs {
@@ -89,6 +97,7 @@ pub const CONFIG_QUERIES: [(&str, ConfigQuery); 5] = [
 pub enum Command {
     Live(LiveArgs),
     Meetings(MeetingsArgs),
+    Context(ContextArgs),
     Replay(ReplayArgs),
     /// The KTalk desktop subcommands with their arguments, run by `recog-desktop`.
     Desktop(Vec<String>),
@@ -119,7 +128,7 @@ pub struct Exit {
     pub code: i32,
 }
 
-pub const MAIN_USAGE: &str = "usage: recog [-h] {live,meetings,replay,desktop,check,config,launcher,prefetch,setup,update,service,doctor,copilot,backup,migrate-data} ...";
+pub const MAIN_USAGE: &str = "usage: recog [-h] {live,meetings,context,replay,desktop,check,config,launcher,prefetch,setup,update,service,doctor,copilot,backup,migrate-data} ...";
 
 pub const SERVICE_USAGE: &str =
     "usage: recog service install|uninstall|start|stop|restart|status|logs [name] [--stdout] | debug | render DIR";
@@ -141,6 +150,8 @@ const MEETINGS_USAGE: &str = "usage: recog meetings [-h] [--json] [--refresh-cac
 
 const REPLAY_USAGE: &str = "usage: recog replay [-h] [--profile PROFILE] [--tail TAIL] session out";
 
+pub const CONTEXT_USAGE: &str = "usage: recog context [-h] {attach,read,detach} [cursor]";
+
 #[must_use]
 pub fn main_help() -> String {
     format!(
@@ -149,10 +160,11 @@ pub fn main_help() -> String {
 CLI-утилита для live-транскрибирования и управления митингами
 
 positional arguments:
-  {{live,meetings,replay,desktop,check,config,launcher,prefetch,setup,update,service,doctor,copilot,backup,migrate-data}}
+  {{live,meetings,context,replay,desktop,check,config,launcher,prefetch,setup,update,service,doctor,copilot,backup,migrate-data}}
                         Доступные команды
     live                Live транскрипция с микрофона и/или системного звука
     meetings            Просмотр сохранённых митингов
+    context             Подключить текущий звонок к чату агента
     replay              Воспроизвести golden-сессию в live-процессе
     desktop             KTalk desktop (recog-desktop)
     check               Проверить настройки установки
@@ -220,6 +232,24 @@ options:
   -h, --help       show this help message and exit
   --json           Вывести в JSON формате
   --refresh-cache  Пересканировать внешние директории (обновить кэш)
+"
+    )
+}
+
+fn context_help() -> String {
+    format!(
+        "{CONTEXT_USAGE}
+
+Подключить текущий звонок к чату агента
+
+positional arguments:
+  {{attach,read,detach}}  attach — подключить чат к текущей конференции; read —
+                        новые реплики по курсору до конца звонка; detach —
+                        отключить курсор
+  cursor                курсор, который напечатала attach
+
+options:
+  -h, --help            show this help message and exit
 "
     )
 }
@@ -515,6 +545,40 @@ fn parse_meetings(args: &[String]) -> Result<Command, Exit> {
     Ok(Command::Meetings(meetings))
 }
 
+fn parse_context(args: &[String]) -> Result<Command, Exit> {
+    let (_, positionals, help) = split(args, &[], CONTEXT_USAGE, "recog context")?;
+    if help {
+        return Err(Exit { stdout: context_help(), stderr: String::new(), code: 0 });
+    }
+    let Some((action, rest)) = positionals.split_first() else {
+        return Err(error(CONTEXT_USAGE, "recog context", "the following arguments are required: action"));
+    };
+    let (context, used) = context_action(action, rest)?;
+    match &rest[used..] {
+        [] => Ok(Command::Context(context)),
+        extra => Err(error(MAIN_USAGE, "recog", &format!("unrecognized arguments: {}", extra.join(" ")))),
+    }
+}
+
+/// The action and how many of the arguments after it it took.
+fn context_action(action: &str, rest: &[String]) -> Result<(ContextArgs, usize), Exit> {
+    let cursor = || {
+        rest.first()
+            .cloned()
+            .ok_or_else(|| error(CONTEXT_USAGE, "recog context", "the following arguments are required: cursor"))
+    };
+    match action {
+        "attach" => Ok((ContextArgs::Attach, 0)),
+        "read" => Ok((ContextArgs::Read(cursor()?), 1)),
+        "detach" => Ok((ContextArgs::Detach(cursor()?), 1)),
+        other => Err(error(
+            CONTEXT_USAGE,
+            "recog context",
+            &format!("argument action: invalid choice: {} (choose from 'attach', 'read', 'detach')", py_repr(other)),
+        )),
+    }
+}
+
 fn parse_replay(args: &[String]) -> Result<Command, Exit> {
     let specs = [Spec { name: "--profile", takes_value: true }, Spec { name: "--tail", takes_value: true }];
     let (options, positionals, help) = split(args, &specs, REPLAY_USAGE, "recog replay")?;
@@ -558,6 +622,7 @@ pub fn parse(argv: &[String], mic_default: &str) -> Result<Command, Exit> {
         "-h" | "--help" => Err(Exit { stdout: main_help(), stderr: String::new(), code: 0 }),
         "live" => parse_live(rest, mic_default),
         "meetings" => parse_meetings(rest),
+        "context" => parse_context(rest),
         "replay" => parse_replay(rest),
         "desktop" => Ok(Command::Desktop(rest.to_vec())),
         "service" => parse_service(rest),
@@ -628,7 +693,7 @@ fn unknown_command(other: &str) -> Exit {
         MAIN_USAGE,
         "recog",
         &format!(
-            "argument command: invalid choice: {} (choose from 'live', 'meetings', 'replay', 'desktop', \
+            "argument command: invalid choice: {} (choose from 'live', 'meetings', 'context', 'replay', 'desktop', \
              'check', 'config', 'launcher', 'prefetch', 'setup', 'update', 'service', 'doctor', 'copilot', 'backup', 'migrate-data')",
             py_repr(other)
         ),
@@ -738,6 +803,45 @@ mod tests {
         let err = parse(&args("bogus"), "Me").unwrap_err();
         assert_eq!(err.code, 2);
         assert!(err.stderr.contains("invalid choice: 'bogus'"));
+    }
+
+    #[test]
+    fn context_actions_when_parsed_then_attach_read_detach() {
+        assert_eq!(parse(&args("context attach"), "Me").unwrap(), Command::Context(ContextArgs::Attach));
+        assert_eq!(
+            parse(&args("context read 0123456789abcdef"), "Me").unwrap(),
+            Command::Context(ContextArgs::Read("0123456789abcdef".into()))
+        );
+        assert_eq!(
+            parse(&args("context detach 0123456789abcdef"), "Me").unwrap(),
+            Command::Context(ContextArgs::Detach("0123456789abcdef".into()))
+        );
+    }
+
+    #[test]
+    fn read_without_cursor_when_parsed_then_status_2() {
+        let err = parse(&args("context read"), "Me").unwrap_err();
+        assert_eq!(
+            (err.stderr, err.code),
+            (format!("{CONTEXT_USAGE}\nrecog context: error: the following arguments are required: cursor\n"), 2)
+        );
+    }
+
+    #[test]
+    fn a_wrong_context_action_when_parsed_then_argparse_errors_and_help() {
+        let unknown = parse(&args("context bogus"), "Me").unwrap_err();
+        let none = parse(&args("context"), "Me").unwrap_err();
+        let extra = parse(&args("context read a b"), "Me").unwrap_err();
+        let help = parse(&args("context --help"), "Me").unwrap_err();
+        assert!(
+            unknown
+                .stderr
+                .contains("argument action: invalid choice: 'bogus' (choose from 'attach', 'read', 'detach')")
+        );
+        assert!(none.stderr.contains("the following arguments are required: action"));
+        assert_eq!(extra.stderr, format!("{MAIN_USAGE}\nrecog: error: unrecognized arguments: b\n"));
+        assert_eq!((help.code, help.stdout.starts_with(CONTEXT_USAGE)), (0, true));
+        assert!(main_help().contains("    context             Подключить текущий звонок к чату агента\n"));
     }
 
     #[test]

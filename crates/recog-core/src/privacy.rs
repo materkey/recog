@@ -211,16 +211,15 @@ fn is_system_row(row: &Value) -> bool {
         || row.get("event_type").is_some_and(Value::truthy)
 }
 
-/// The aliases of one meeting's speakers: `speaker_<n>` in order of first appearance
-/// over the given rows, system rows and missing, empty or non-text names left out (the
-/// rule of the recog-meetings skill's `search_meetings.py`).
-#[must_use]
-pub fn meeting_aliases(rows: &[Value]) -> Map {
-    let mut names = Map::new();
-    for row in rows.iter().filter(|row| !is_system_row(row)) {
-        alias(&mut names, row.get("speaker"));
+/// Adds the speakers of one meeting's rows to its aliases: each name not there yet gets
+/// the next `speaker_<n>` in order of first appearance, system rows and missing, empty
+/// or non-text names left out (the rule of the recog-meetings skill's
+/// `search_meetings.py`). Names already there keep their alias, so a row relabelled
+/// later never renumbers anyone.
+pub fn extend_aliases<'a>(names: &mut Map, rows: impl IntoIterator<Item = &'a Value>) {
+    for row in rows.into_iter().filter(|row| !is_system_row(row)) {
+        alias(names, row.get("speaker"));
     }
-    names
 }
 
 /// The row with its speaker (and `speaker_id`) replaced by the meeting's alias,
@@ -473,10 +472,22 @@ mod tests {
             r#"{"speaker": ""}"#,
             r#"{"speaker": "Carol"}"#,
         ]);
+        let mut aliases = Map::new();
         // when
-        let aliases = meeting_aliases(&rows);
+        extend_aliases(&mut aliases, &rows);
         // then
         assert_eq!(aliases, object(r#"{"Alice": "speaker_0", "Bob": "speaker_1", "Carol": "speaker_2"}"#));
+    }
+
+    #[test]
+    fn aliases_given_before_when_extended_then_kept_and_new_names_numbered_after_them() {
+        // given
+        let mut aliases = object(r#"{"Alice": "speaker_0", "Unknown": "speaker_1"}"#);
+        let rows = rows(&[r#"{"speaker": "Alice"}"#, r#"{"speaker": "Bob"}"#]);
+        // when
+        extend_aliases(&mut aliases, &rows);
+        // then
+        assert_eq!(aliases, object(r#"{"Alice": "speaker_0", "Unknown": "speaker_1", "Bob": "speaker_2"}"#));
     }
 
     #[test]

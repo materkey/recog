@@ -131,7 +131,8 @@ fn a_service_stop_mid_call_when_read_then_ended_at_the_close() {
     assert!(at_stop.stopped.is_some());
     assert_eq!(texts(&later), ["до остановки"]);
     assert_eq!(later.cursor, None);
-    assert_eq!(later.stopped, Some(event_ts(&second, &meeting_id, "session_resume")));
+    assert!(later.reopened);
+    assert_eq!(later.stopped.as_deref(), later.rows[0].get("ts").and_then(Value::as_str));
 }
 
 #[test]

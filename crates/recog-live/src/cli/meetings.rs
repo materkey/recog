@@ -34,11 +34,11 @@ fn pad_right(s: &str, width: usize) -> String {
 }
 
 /// `ts_to_local`: an ISO time as local `HH:MM:SS`, empty when it does not parse.
-fn ts_to_local(ts: &str, zone: &dyn Clock) -> String {
+pub(crate) fn ts_to_local(ts: &str, zone: &dyn Clock) -> String {
     fromisoformat(ts).map(|t| hms(t.local_wall(zone))).unwrap_or_default()
 }
 
-fn uncertain_suffix(segment: &Value) -> &'static str {
+pub(crate) fn uncertain_suffix(segment: &Value) -> &'static str {
     if !field(segment, "uncertain").is_some_and(Value::truthy) {
         return "";
     }

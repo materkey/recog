@@ -1,6 +1,7 @@
 //! A chat's reading position in the current call (`recog context`): one private cursor
 //! file per chat under `<data dir>/context/`, holding the meeting, where the chat
-//! attached, how far it has read and what it was given of every row.
+//! attached, how far it has read, what it was given of every row, and the speaker
+//! aliases it has numbered.
 
 mod scan;
 pub use scan::*;
@@ -12,8 +13,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::paths;
-use crate::pyjson::{self, Value, object};
+use crate::pyjson::{self, Map, Value, object};
+use crate::{paths, privacy};
 
 /// A cursor nobody read for this long belongs to a chat that is gone; the next attach
 /// removes it.
@@ -21,8 +22,9 @@ pub const STALE_CURSOR_DAYS: u64 = 7;
 
 /// One read of a cursor: the changed and the new rows, whether a further page waits,
 /// and, once the call ended, when reading stopped and whether the meeting has been
-/// opened again since. `cursor` is set while the call is followed; `meeting_rows` are
-/// all parsed rows of the meeting, for its speaker aliases.
+/// opened again since. `cursor` is set while the call is followed; `aliases` are the
+/// meeting's speakers as this cursor numbered them ([`privacy::extend_aliases`]), kept
+/// from read to read so that a relabelled row never renumbers a speaker.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Batch {
     pub meeting_id: String,
@@ -32,7 +34,7 @@ pub struct Batch {
     pub more: bool,
     pub stopped: Option<String>,
     pub reopened: bool,
-    pub meeting_rows: Vec<Value>,
+    pub aliases: Map,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,8 +95,15 @@ fn seen_field(value: &Value) -> Option<Vec<String>> {
     value.get("seen")?.as_array()?.iter().map(|s| s.as_str().map(str::to_owned)).collect()
 }
 
-/// The meeting and position a cursor file holds; `None` for a file that is not one.
-fn parse_cursor(text: &str) -> Option<(String, Position)> {
+/// What a cursor file holds.
+struct Cursor {
+    meeting_id: String,
+    position: Position,
+    aliases: Map,
+}
+
+/// `None` for a file that is not a cursor.
+fn parse_cursor(text: &str) -> Option<Cursor> {
     let value = pyjson::loads(text).ok()?;
     let meeting_id = value.get("meeting_id")?.as_str()?.to_owned();
     let position = Position {
@@ -102,7 +111,7 @@ fn parse_cursor(text: &str) -> Option<(String, Position)> {
         next: index_field(&value, "next")?,
         seen: seen_field(&value)?,
     };
-    Some((meeting_id, position))
+    Some(Cursor { meeting_id, position, aliases: value.get("aliases")?.as_object()?.clone() })
 }
 
 /// The meeting's `ended_at`, `None` while it is open; the outer `None` when the meeting
@@ -122,7 +131,7 @@ fn transcript_rows(meeting: &Path) -> Result<Vec<Option<Value>>, ContextError> {
 }
 
 impl Batch {
-    fn of(meeting_id: String, cursor: &str, scan: Scan, ended_at: Option<String>, rows: Vec<Option<Value>>) -> Self {
+    fn of(meeting_id: String, cursor: &str, scan: Scan, ended_at: Option<String>, aliases: Map) -> Self {
         let ended = scan.state == CallState::Ended;
         Self {
             meeting_id,
@@ -130,9 +139,9 @@ impl Batch {
             corrections: scan.corrections,
             rows: scan.rows,
             more: scan.more,
-            stopped: if ended { scan.boundary_ts.or_else(|| ended_at.clone()) } else { None },
-            reopened: ended && ended_at.is_none(),
-            meeting_rows: rows.into_iter().flatten().collect(),
+            stopped: if ended { scan.stopped.or(ended_at) } else { None },
+            reopened: scan.reopened,
+            aliases,
         }
     }
 }
@@ -162,7 +171,8 @@ impl ContextStore {
         self.remove_stale();
         let count = transcript_rows(&self.meetings.join(meeting_id))?.len();
         let cursor = uuid::Uuid::new_v4().simple().to_string()[..16].to_owned();
-        self.save(&cursor, meeting_id, &Position { start: count, next: count, seen: Vec::new() })?;
+        let position = Position { start: count, next: count, seen: Vec::new() };
+        self.save(&cursor, &Cursor { meeting_id: meeting_id.to_owned(), position, aliases: Map::new() })?;
         Ok(cursor)
     }
 
@@ -173,20 +183,23 @@ impl ContextStore {
     /// The cursor is unknown, its meeting is gone (the cursor is removed), or a file
     /// cannot be read or written.
     pub fn read(&self, cursor: &str, budget: usize) -> Result<Batch, ContextError> {
-        let (meeting_id, position) = self.load(cursor)?;
+        let Cursor { meeting_id, position, mut aliases } = self.load(cursor)?;
         let meeting = self.meetings.join(&meeting_id);
         let Some(ended_at) = ended_at(&meeting)? else {
             let _ = self.remove(cursor);
             return Err(ContextError::MeetingGone(meeting_id));
         };
         let rows = transcript_rows(&meeting)?;
+        privacy::extend_aliases(&mut aliases, rows.iter().flatten());
         let scan = scan(&rows, ended_at.is_some(), &position, budget);
         if scan.state == CallState::Ended {
             self.remove(cursor)?;
         } else {
-            self.save(cursor, &meeting_id, &scan.position)?;
+            let kept =
+                Cursor { meeting_id: meeting_id.clone(), position: scan.position.clone(), aliases: aliases.clone() };
+            self.save(cursor, &kept)?;
         }
-        Ok(Batch::of(meeting_id, cursor, scan, ended_at, rows))
+        Ok(Batch::of(meeting_id, cursor, scan, ended_at, aliases))
     }
 
     /// Removes the cursor.
@@ -200,7 +213,7 @@ impl ContextStore {
         Err(ContextError::UnknownCursor(cursor.to_owned()))
     }
 
-    fn load(&self, cursor: &str) -> Result<(String, Position), ContextError> {
+    fn load(&self, cursor: &str) -> Result<Cursor, ContextError> {
         let unknown = || ContextError::UnknownCursor(cursor.to_owned());
         if !is_cursor(cursor) {
             return Err(unknown());
@@ -209,14 +222,16 @@ impl ContextStore {
         parse_cursor(&text).ok_or_else(unknown)
     }
 
-    fn save(&self, cursor: &str, meeting_id: &str, position: &Position) -> Result<(), ContextError> {
+    fn save(&self, cursor: &str, state: &Cursor) -> Result<(), ContextError> {
         let dir = &self.cursors;
         paths::mkdir_parents(dir, 0o700).map_err(io_error(dir))?;
+        let Cursor { meeting_id, position, aliases } = state;
         let value = object([
-            ("meeting_id", Value::from(meeting_id)),
+            ("meeting_id", Value::from(meeting_id.as_str())),
             ("start", Value::Int(position.start as i128)),
             ("next", Value::Int(position.next as i128)),
             ("seen", Value::from(position.seen.clone())),
+            ("aliases", Value::Object(aliases.clone())),
         ]);
         let path = self.cursor_path(cursor);
         let temp = paths::create_unique(dir, ".", ".tmp", 0o600).map_err(io_error(dir))?;

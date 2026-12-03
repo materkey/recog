@@ -1,6 +1,7 @@
 //! The `recog` binary: `recog/cli.py` and `live_pipeline` of `recog/live.py`.
 
 pub mod args;
+pub mod context;
 pub mod install;
 #[cfg(target_os = "macos")]
 pub mod macos_permissions;
@@ -285,27 +286,45 @@ fn live_command(args: &LiveArgs, config: &InstallConfig, environ: &Environ, repo
     session::run(&live, session_config)
 }
 
-fn run_meetings(args: &args::MeetingsArgs, config: &InstallConfig, environ: &Environ, repo_root: &Path) -> i32 {
-    let data_dir = match data_dir(repo_root, environ) {
-        Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("{e}");
-            return 1;
-        }
-    };
+/// The data directory and its meeting storage with the external directories, or the
+/// error to print.
+fn open_storage(
+    config: &InstallConfig,
+    environ: &Environ,
+    repo_root: &Path,
+) -> Result<(PathBuf, MeetingStorage), String> {
+    let data_dir = data_dir(repo_root, environ)?;
     let mut options = storage_options(config, environ);
     options.external_paths = external_paths(&config.web.external_meetings_paths);
-    let storage = match MeetingStorage::new(&data_dir.join("meetings"), options) {
-        Ok(storage) => storage,
-        Err(e) => {
-            eprintln!("{e}");
-            return 1;
-        }
-    };
-    let printed = meetings::run(&storage, args, &recog_core::time::SystemClock);
+    let storage = MeetingStorage::new(&data_dir.join("meetings"), options).map_err(|e| e.to_string())?;
+    Ok((data_dir, storage))
+}
+
+/// Prints what a command printed and returns its exit code.
+fn emit(printed: &meetings::Printed) -> i32 {
     print!("{}", printed.stdout);
     eprint!("{}", printed.stderr);
     printed.code
+}
+
+fn run_meetings(args: &args::MeetingsArgs, config: &InstallConfig, environ: &Environ, repo_root: &Path) -> i32 {
+    match open_storage(config, environ, repo_root) {
+        Ok((_, storage)) => emit(&meetings::run(&storage, args, &recog_core::time::SystemClock)),
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn run_context(args: &args::ContextArgs, config: &InstallConfig, environ: &Environ, repo_root: &Path) -> i32 {
+    match open_storage(config, environ, repo_root) {
+        Ok((data_dir, storage)) => emit(&context::run(&storage, &data_dir, args, &recog_core::time::SystemClock)),
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 fn run_replay(args: &ReplayArgs, config: &InstallConfig, environ: &Environ) -> i32 {
@@ -406,6 +425,7 @@ fn run_command(command: Command, config: &InstallConfig, environ: &Environ, repo
         }
         Command::Live(live) => run_live(&live, config, environ, repo_root),
         Command::Meetings(meetings) => run_meetings(&meetings, config, environ, repo_root),
+        Command::Context(context) => run_context(&context, config, environ, repo_root),
         Command::Replay(replay) => run_replay(&replay, config, environ),
         Command::Desktop(args) => install::desktop(repo_root, &args),
         other => run_installation(other, config, environ, repo_root),

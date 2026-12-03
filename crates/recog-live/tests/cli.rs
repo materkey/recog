@@ -15,6 +15,8 @@ use std::process::{Command, Output, Stdio};
 #[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+use recog_ai::access::Access;
+use recog_ai::settings::AiSettingsStore;
 use recog_core::meeting_storage::{MeetingStorage, NewSegment, SessionMode, StorageOptions};
 use recog_core::pyjson::{self, Value};
 use recog_live::cli::args::{MAIN_USAGE, MeetingsArgs, main_help};
@@ -188,6 +190,33 @@ impl recog_core::time::Clock for Utc {
     fn utc_offset(&self, _utc_micros: i64) -> i64 {
         0
     }
+}
+
+#[test]
+fn a_conference_when_context_attached_and_read_through_the_binary_then_the_row_after_attach() {
+    // given
+    let sandbox = Sandbox::new();
+    let storage = storage(&sandbox.data());
+    AiSettingsStore::new(sandbox.data(), None).write_access(Access::Manual, None).unwrap();
+    storage.start_session(&SessionMode { ktalk: true, ..SessionMode::default() }).unwrap();
+    storage.on_meeting_join("https://example.ktalk.ru/room-1", Some("Room"), "ktalk").unwrap();
+    // when
+    let (attached, _, attach_code) = sandbox.run(&["context", "attach"]);
+    let cursor = attached.lines().find_map(|l| l.strip_prefix("cursor: ")).unwrap().to_owned();
+    let segment = NewSegment {
+        speaker: "Alice".into(),
+        speaker_id: "Alice".into(),
+        text: "после подключения".into(),
+        ..NewSegment::default()
+    };
+    storage.append_segment(&segment).unwrap();
+    let (read, _, read_code) = sandbox.run(&["context", "read", &cursor]);
+    let (_, missing, missing_code) = sandbox.run(&["context", "read"]);
+    // then
+    assert_eq!((attach_code, read_code, missing_code), (0, 0, 2));
+    assert!(read.starts_with("status: live\n"), "{read}");
+    assert!(read.contains("] Alice: после подключения\n"), "{read}");
+    assert!(missing.contains("the following arguments are required: cursor"), "{missing}");
 }
 
 #[test]
