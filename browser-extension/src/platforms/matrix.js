@@ -9,8 +9,9 @@
  * - `window.rtcSession` (MatrixRTCSession; mounts on call join, removed on
  *   leave) — room id + `memberships[]` (plain `userId` + `deviceId`).
  * - a React fiber-walk from any decoded `<audio>` element up to the livekit
- *   `Room` (`memoizedProps.livekitRoom`) for active-speaker events. The Room
- *   mounts late (first unmute), so it is discovered lazily and cached.
+ *   `Room` (`memoizedProps.livekitRoom`, or since Element Call 0.28.1 the call
+ *   view model `memoizedProps.vm`) for active-speaker events. The Room mounts
+ *   late (first unmute), so it is discovered lazily and cached.
  *
  * Identity note: on this deploy `participant.identity` is the LEGACY plain
  * format `${userId}:${deviceId}` (e.g. `@test2:matrix.example.org:IZFUKTQLPX`),
@@ -138,9 +139,38 @@ export function getFiberFromNode(node) {
 }
 
 /**
+ * The current value of an RxJS `BehaviorSubject` (Element Call's `…$` fields),
+ * or null: its `value` getter throws once the subject is closed or errored.
+ */
+function subjectValue(subject) {
+  try {
+    return subject?.value ?? null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * The livekit `Room` held by Element Call's call view model (the `vm` prop of
+ * the call view, Element Call 0.28.1+, where no component takes the Room as a
+ * prop any more): the connection the local member publishes to,
+ * `vm.localMember$.value.connection$.value.livekitRoom`. Null before that
+ * connection exists.
+ */
+export function livekitRoomOfCallViewModel(vm) {
+  const connection = subjectValue(subjectValue(vm?.localMember$)?.connection$);
+  return connection?.livekitRoom || null;
+}
+
+/** The Room a component's props give: `livekitRoom` (Element Call before 0.28.1), else its `vm`'s. */
+function livekitRoomOfProps(props) {
+  return props.livekitRoom || livekitRoomOfCallViewModel(props.vm);
+}
+
+/**
  * Walk a fiber chain upward via `.return`, collecting `memoizedProps.trackRef`
- * and `memoizedProps.livekitRoom`. Stops once both are found or the hop cap is
- * reached.
+ * and the livekit Room (`livekitRoomOfProps`). Stops once both are found or
+ * the hop cap is reached.
  */
 export function walkFiberForProps(fiber, maxHops = MAX_FIBER_HOPS) {
   let current = fiber;
@@ -151,7 +181,7 @@ export function walkFiberForProps(fiber, maxHops = MAX_FIBER_HOPS) {
     const props = current.memoizedProps;
     if (props) {
       if (!trackRef && props.trackRef) trackRef = props.trackRef;
-      if (!livekitRoom && props.livekitRoom) livekitRoom = props.livekitRoom;
+      if (!livekitRoom) livekitRoom = livekitRoomOfProps(props);
     }
     if (trackRef && livekitRoom) break;
     current = current.return;

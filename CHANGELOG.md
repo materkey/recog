@@ -7,6 +7,18 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-03
+
+### Changed
+
+- **Element Call names its speakers again.** Since Element Call 0.28.1 (Element
+  Web 1.12.35 embeds 0.28.2) no component receives the LiveKit room the
+  extension looked for, so the extension never saw who was talking: a remote
+  line went to the only unmuted remote participant and was marked `(?)`, or to
+  Unknown when there were several. It now reaches the room through Element
+  Call's call view. Rebuild and reload the
+  extension: `cargo setup`, then Reload in `chrome://extensions`.
+
 ## 2026-12-02
 
 ### Action required

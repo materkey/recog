@@ -203,6 +203,29 @@ describe('walkFiberForProps', () => {
     expect(walkFiberForProps(chain(null, null, null))).toEqual({ trackRef: null, livekitRoom: null });
     expect(walkFiberForProps(null)).toEqual({ trackRef: null, livekitRoom: null });
   });
+
+  test('Element Call 0.28.1 call view - walk from decoded audio - Room of the local member connection', () => {
+    const livekitRoom = { remoteParticipants: new Map(), tag: 'ROOM' };
+    const vm = { localMember$: { value: { connection$: { value: { livekitRoom } } } } };
+    // Shape of the live page: audio → track → tracks$ → div → members → div → call view {vm}.
+    const leaf = chain({ muted: false }, { track: {} }, { tracks$: {} }, null, { members: [] }, null, { vm });
+    expect(walkFiberForProps(leaf).livekitRoom).toBe(livekitRoom);
+  });
+
+  test('call view model without a connection yet - walk - no Room, later vm without localMember$ ignored', () => {
+    const noConnection = { localMember$: { value: { connection$: { value: undefined } } } };
+    const appVm = { widget: {} };
+    expect(walkFiberForProps(chain({ vm: noConnection }, { vm: appVm })).livekitRoom).toBeNull();
+  });
+
+  test('closed subject whose value throws - walk - no Room and no exception', () => {
+    const closed = {
+      get value() {
+        throw new Error('object unsubscribed');
+      },
+    };
+    expect(walkFiberForProps(chain({ vm: { localMember$: closed } })).livekitRoom).toBeNull();
+  });
 });
 
 describe('getFiberFromNode / findLivekitRoom / findTrackRefs', () => {

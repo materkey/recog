@@ -19,7 +19,7 @@ Element Call is bundled inside Element Web as a **same-origin iframe** at `<conf
 `ElementCallAdapter` sources data from Element Call internals:
 
 - Lifecycle / participants / display names from page globals `window.rtcSession` (MatrixRTCSession) and `window.matrixclient` (matrix-js-sdk). Names resolve via `matrixclient.getRoom(roomId).getMember(userId).name` (`participant.name` is empty in Element Call).
-- Active-speaker events from a React fiber-walk (`__reactFiber$*` on an `<audio>` element, walk `.return` up to the livekit `Room`); participants/names still work from the globals alone if the Room isn't found yet.
+- Active-speaker events from a React fiber-walk (`__reactFiber$*` on an `<audio>` element, walk `.return` up to the livekit `Room`: a `livekitRoom` prop before Element Call 0.28.1, since then the call view model prop `vm`, `vm.localMember$.value.connection$.value.livekitRoom`); participants/names still work from the globals alone if the Room isn't found yet, and a remote line then goes to the only unmuted remote participant marked uncertain, or to Unknown when there are several.
 - Participant identity is the legacy plain format `${userId}:${deviceId}` (e.g. `@test2:matrix.example.org:IZFUKTQLPX`); `parseRtcIdentity()` splits it, with a sha256-hash fallback for future MatrixRTC deploys.
 - The meeting URL is a **synthesized** `<current-page-origin>/#/room/<roomId>` (optional `getMeetingUrl()` adapter hook) so the backend derives a stable `live_id` from the room id instead of `index.html`.
 
