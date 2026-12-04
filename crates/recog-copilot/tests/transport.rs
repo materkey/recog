@@ -414,7 +414,16 @@ async fn early_session_when_initialized_late_then_served_like_any_other() {
     assert_eq!(initialized["result"]["protocolVersion"], json!("2025-06-18"));
     let names: Vec<&str> =
         list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["send_copilot_message", "set_copilot_status", "get_recent_transcript", "await_copilot_event"]);
+    assert_eq!(
+        names,
+        [
+            "send_copilot_message",
+            "set_copilot_status",
+            "get_recent_transcript",
+            "await_copilot_event",
+            "get_chat_images"
+        ]
+    );
 }
 
 #[tokio::test]

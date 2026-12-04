@@ -3,7 +3,7 @@
 //! FastMCP returns a tool's dict as `pydantic_core.to_json(result, indent=2)` text, and
 //! validates the arguments against a pydantic model built from the function signature
 //! (in lax mode, after `pre_parse_json`); a failure becomes the text of the
-//! `ValidationError`. The channel's four tools take only `str`, `int`, `bool` and their
+//! `ValidationError`. The channel's five tools take only `str`, `int`, `bool` and their
 //! `Optional`s, so this covers exactly those, with pydantic 2.13's wording.
 //!
 //! Known differences: an integer outside i128 (from a string such as `"9" * 40`) fails

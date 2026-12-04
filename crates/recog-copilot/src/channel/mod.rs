@@ -4,8 +4,9 @@
 //! 1. An MCP Streamable HTTP server on `127.0.0.1:8767/mcp` ([`transport`], with the
 //!    protocol on rmcp, [`handler`]). The Copilot Claude session connects to it and
 //!    gets the tools `send_copilot_message`, `set_copilot_status`,
-//!    `get_recent_transcript` and `await_copilot_event` ([`tools`]); bridge events are
-//!    pushed to it as `notifications/claude/channel` ([`context`]).
+//!    `get_recent_transcript`, `await_copilot_event` and `get_chat_images` ([`tools`]);
+//!    bridge events are pushed to it as `notifications/claude/channel` ([`context`]),
+//!    and the images pasted into the chat wait for it in [`attachments`].
 //! 2. A WebSocket client of the bridge (`ws://127.0.0.1:8766`), which announces itself
 //!    with `copilot_channel_hello`, relays the tools' frames, queues the bridge's
 //!    events for the long-poll ([`link`]) and reports the number of reachable MCP
@@ -14,6 +15,7 @@
 //! Names never leave unmasked while privacy mode is on: every event and snapshot goes
 //! through `recog-core`'s `CopilotPrivacy` at delivery.
 
+pub mod attachments;
 pub mod context;
 pub mod handler;
 pub mod link;
@@ -113,19 +115,18 @@ fn io_error_class(message: &str) -> &'static str {
 }
 
 /// `_handle_inbound`: a bridge frame. A transcript snapshot answers the waiting
-/// `get_recent_transcript`; an event is queued for the long-poll (making room by
-/// dropping a tick first) and pushed to every reachable MCP session.
+/// `get_recent_transcript`; a part of a pasted image goes only into the attachments;
+/// an event is queued for the long-poll (making room by dropping a tick first) and
+/// pushed to every reachable MCP session.
 pub async fn handle_inbound(raw: &[u8], link: &BridgeLink, server: Option<&McpServer>) {
     let Ok(text) = std::str::from_utf8(raw) else { return };
-    let Ok(Value::Object(data)) = pyjson::loads(text) else { return };
-    let msg_type = data.get("type").cloned().unwrap_or(Value::Null);
-    if msg_type == Value::from(protocol::GET_RECENT_TRANSCRIPT_RESPONSE) {
-        if let Some(request_id) = data.get("request_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            link.resolve_pending(request_id, data.clone());
-        }
+    let Ok(Value::Object(mut data)) = pyjson::loads(text) else { return };
+    if took_aside(&data, link) {
         return;
     }
+    let msg_type = data.get("type").cloned().unwrap_or(Value::Null);
     let Some(msg_type) = msg_type.as_str().filter(|t| EVENT_TYPES.contains(t)) else { return };
+    link.attachments.on_event(&mut data);
     if let Some(dropped) = link.events.push(data.clone()) {
         let dropped = dropped.get("type").cloned().unwrap_or(Value::Null);
         log::line(&format!("{} event_queue full — dropped oldest {}", log::PREFIX, dropped.py_repr()));
@@ -142,6 +143,24 @@ pub async fn handle_inbound(raw: &[u8], link: &BridgeLink, server: Option<&McpSe
             log::line(&format!("{} channel push {repr} → {sent} session(s)", log::PREFIX));
         }
         Err(error) => log::line(&format!("{} channel push failed for {repr}: {error}", log::PREFIX)),
+    }
+}
+
+/// A frame that is no event, taken: a transcript snapshot answers the waiting
+/// `get_recent_transcript`, a part of a pasted image goes only into the attachments.
+fn took_aside(data: &Map, link: &BridgeLink) -> bool {
+    match data.get("type").and_then(Value::as_str) {
+        Some(protocol::GET_RECENT_TRANSCRIPT_RESPONSE) => {
+            if let Some(request_id) = data.get("request_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                link.resolve_pending(request_id, data.clone());
+            }
+            true
+        }
+        Some(protocol::COPILOT_CHAT_IMAGE_PART) => {
+            link.attachments.push_part(data);
+            true
+        }
+        _ => false,
     }
 }
 

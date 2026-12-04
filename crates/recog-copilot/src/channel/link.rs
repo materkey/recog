@@ -12,6 +12,8 @@ use recog_core::protocol;
 use recog_core::pyjson::{self, Map, Value};
 use tokio::sync::{Notify, oneshot};
 
+use super::attachments::Attachments;
+
 /// How many events wait for the long-poll: about 12 minutes of transcript ticks at the
 /// 15 s cadence, more than a polling Claude could miss before catching up.
 pub const EVENT_QUEUE_SIZE: usize = 50;
@@ -127,6 +129,8 @@ pub struct BridgeLink {
     send_lock: tokio::sync::Mutex<()>,
     pub events: EventQueue,
     pub privacy: Mutex<CopilotPrivacy<PrivacyStore>>,
+    /// The images pasted into the chat, until `get_chat_images` hands them over.
+    pub attachments: Attachments,
 }
 
 impl BridgeLink {
@@ -140,6 +144,7 @@ impl BridgeLink {
             send_lock: tokio::sync::Mutex::new(()),
             events: EventQueue::new(capacity),
             privacy: Mutex::new(CopilotPrivacy::new(privacy)),
+            attachments: Attachments::default(),
         }
     }
 
@@ -148,18 +153,24 @@ impl BridgeLink {
     }
 
     /// `set_socket(ws)`: a new socket starts a new connection epoch; losing the socket
-    /// fails every request still waiting, since its answer can never arrive.
+    /// fails every request still waiting, since its answer can never arrive, and drops
+    /// the images pasted into the chat.
     pub fn set_socket(&self, socket: Option<Arc<dyn Socket>>) {
-        let mut state = self.state();
         let lost = socket.is_none();
-        if socket.is_some() {
-            state.epoch += 1;
-        }
-        state.socket = socket;
-        if lost {
-            for (_, waiter) in state.pending.drain() {
-                let _ = waiter.send(Err(ConnectionDropped));
+        {
+            let mut state = self.state();
+            if socket.is_some() {
+                state.epoch += 1;
             }
+            state.socket = socket;
+            if lost {
+                for (_, waiter) in state.pending.drain() {
+                    let _ = waiter.send(Err(ConnectionDropped));
+                }
+            }
+        }
+        if lost {
+            self.attachments.link_lost();
         }
     }
 
