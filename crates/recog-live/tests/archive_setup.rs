@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// What `recog_install::distribution::prepare` copies on Linux, as files.
-const RELEASE_FILES: [&str; 12] = [
+const RELEASE_FILES: [&str; 13] = [
     "crates/recog-web/static/index.html",
     "crates/recog-ai/prompts/summary.md",
     "crates/speexdsp-aec/LICENSE",
+    "crates/silero-vad/assets/LICENSE-silero",
     "crates/recog-live/macos/recog_launcher.swift",
     "crates/recog-zoom/macos/zoom_ax_probe.swift",
     ".claude/agents/copilot-session.md",

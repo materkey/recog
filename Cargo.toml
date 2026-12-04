@@ -15,6 +15,7 @@ members = [
     "crates/recog-mic",
     "crates/recog-web",
     "crates/recog-zoom",
+    "crates/silero-vad",
     "crates/speexdsp-aec",
 ]
 # The ASR benchmark's harness builds on its own, with its own lock file.

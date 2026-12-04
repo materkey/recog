@@ -2417,6 +2417,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "silero-vad"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "simd_cesu8"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

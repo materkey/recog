@@ -62,6 +62,7 @@ def archive(tag, output, binaries):
         resources = [
             "LICENSE",
             "crates/speexdsp-aec/LICENSE",
+            "crates/silero-vad/assets/LICENSE-silero",
             "CHANGELOG.md",
             ".env.example",
             ".claude/agents/copilot-session.md",

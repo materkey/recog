@@ -45,11 +45,12 @@ fn copy_file(source: &Path, dest: &Path) -> io::Result<()> {
 }
 
 /// The program resources of a release, relative to its root.
-const RESOURCES: [&str; 10] = [
+const RESOURCES: [&str; 11] = [
     "bin",
     "crates/recog-web/static",
     "crates/recog-ai/prompts",
     "crates/speexdsp-aec/LICENSE",
+    "crates/silero-vad/assets/LICENSE-silero",
     "crates/recog-live/macos",
     "crates/recog-zoom/macos",
     ".claude",
@@ -203,13 +204,14 @@ mod services_release_tests {
 mod tests {
     use super::*;
 
-    const RELEASE_FILES: [&str; 13] = [
+    const RELEASE_FILES: [&str; 14] = [
         "bin/recog",
         "crates/recog-web/static/index.html",
         "crates/recog-ai/prompts/test",
         "crates/recog-live/macos/recog_launcher.swift",
         "crates/recog-zoom/macos/zoom_ax_probe.swift",
         "crates/speexdsp-aec/LICENSE",
+        "crates/silero-vad/assets/LICENSE-silero",
         ".claude/agents/copilot-session.md",
         "CHANGELOG.md",
         "LICENSE",
@@ -240,6 +242,10 @@ mod tests {
         assert!(is_release(&root));
         assert!(root.join("browser-extension/dist/manifest.json").is_file());
         assert_eq!(fs::read(root.join("crates/speexdsp-aec/LICENSE")).unwrap(), b"crates/speexdsp-aec/LICENSE");
+        assert_eq!(
+            fs::read(root.join("crates/silero-vad/assets/LICENSE-silero")).unwrap(),
+            b"crates/silero-vad/assets/LICENSE-silero"
+        );
         assert!(!root.join("Recog.app").exists());
         prepare(&root, &root, true).unwrap();
     }
