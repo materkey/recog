@@ -1,6 +1,8 @@
 //! The JavaScript of the extension and of the web UI spells the bridge protocol's
 //! words by hand. This keeps both sides in step: renaming a word in
-//! `recog_core::protocol` or in the JavaScript alone fails here.
+//! `recog_core::protocol` or in the JavaScript alone fails here. The limits of
+//! images sent in parts are held equal to `crates/recog-web/static/image-parts.js`
+//! the same way.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,6 +42,10 @@ const SHARED_WITH_JS: &[(&str, &[Side])] = &[
     (p::AGENT_WORKING, &[Side::Extension, Side::WebUi]),
     (p::AGENT_BLOCKED, &[Side::Extension, Side::WebUi]),
     (p::AGENT_OFFLINE, &[Side::Extension, Side::WebUi]),
+    (p::SCREEN_SHARE_SNAPSHOT_REQUEST, &[Side::Extension]),
+    (p::SCREEN_SHARE_SNAPSHOT_PART, &[Side::Extension]),
+    (p::SCREEN_SHARE_SNAPSHOT, &[Side::Extension]),
+    (p::CAPABILITY_SCREEN_SNAPSHOT, &[Side::Extension]),
 ];
 
 fn repo_root() -> PathBuf {
@@ -94,4 +100,32 @@ fn shared_protocol_words_when_javascript_is_read_then_each_side_spells_them_as_r
         .map(|(word, side)| format!("{word:?} in {side:?}"))
         .collect();
     assert!(missing.is_empty(), "protocol words the JavaScript no longer spells: {missing:?}");
+}
+
+/// The value of `NAME: <factor> * <factor>,` among the limits of `image-parts.js`.
+fn js_limit(text: &str, name: &str) -> Option<u64> {
+    let line = text.lines().map(str::trim).find(|line| line.starts_with(&format!("{name}:")))?;
+    let expression = line[name.len() + 1..].trim().trim_end_matches(',');
+    expression.split('*').map(|factor| factor.trim().parse::<u64>().ok()).product()
+}
+
+#[test]
+fn image_part_limits_when_the_shared_javascript_is_read_then_each_equals_its_rust_constant() {
+    use recog_core::image_parts as ip;
+    let path = repo_root().join("crates/recog-web/static/image-parts.js");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let limits = [
+        ("PART_BYTES", ip::PART_BYTES as u64),
+        ("MAX_IMAGES", ip::MAX_IMAGES as u64),
+        ("MAX_IMAGE_BYTES", ip::MAX_IMAGE_BYTES as u64),
+        ("MAX_REQUEST_BYTES", ip::MAX_REQUEST_BYTES as u64),
+        ("MAX_FRAME_BYTES", ip::MAX_FRAME_BYTES as u64),
+        ("MAX_SIDE", u64::from(ip::MAX_SIDE)),
+    ];
+    let differing: Vec<String> = limits
+        .iter()
+        .filter(|(name, value)| js_limit(&text, name) != Some(*value))
+        .map(|(name, value)| format!("{name}: Rust {value}, JavaScript {:?}", js_limit(&text, name)))
+        .collect();
+    assert!(differing.is_empty(), "image limits that differ: {differing:?}");
 }

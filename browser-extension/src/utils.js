@@ -10,6 +10,16 @@ export function isScreenShareTrack(jitsiTrack) {
     || (jitsiTrack?.audioType == null && jitsiTrack?.getSourceName?.()?.endsWith('-a1') === true);
 }
 
+// A shared screen is a second video track next to the camera: video type
+// `desktop`, or for a track without one the source name `-v1` (`-v0` is the
+// camera). A stopped share stays in the participant's tracks, muted.
+export function isScreenShareVideoTrack(jitsiTrack) {
+  if (jitsiTrack?.getType?.() !== 'video') return false;
+  const videoType = jitsiTrack.getVideoType?.();
+  if (videoType != null) return videoType === 'desktop';
+  return jitsiTrack.getSourceName?.()?.endsWith('-v1') === true;
+}
+
 export function getUncertainSuffix(line) {
   if (!line.uncertain) return '';
   if (line.uncertain_reason === 'mics_off') return ' (🔇?)';

@@ -84,6 +84,28 @@ describe('sendMeetingJoin uses the canonical url', () => {
   });
 });
 
+describe('sendMeetingJoin capabilities', () => {
+  function sentJoin() {
+    return mockSendWsMessage.mock.calls.map((c) => c[0]).find((m) => m.type === 'meeting_join');
+  }
+
+  test('an adapter with the screen share hook - joining - the join advertises the snapshot', () => {
+    mockAdapter = { ...ktalkAdapter, getScreenShares: () => [] };
+
+    sendMeetingJoin();
+
+    expect(sentJoin().capabilities).toEqual(['screen_snapshot']);
+  });
+
+  test('an adapter without the hook - joining - the join advertises nothing', () => {
+    mockAdapter = ktalkAdapter;
+
+    sendMeetingJoin();
+
+    expect(sentJoin()).not.toHaveProperty('capabilities');
+  });
+});
+
 describe('no-flap invariant', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());

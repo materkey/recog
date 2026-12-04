@@ -5,6 +5,7 @@ import { getActiveSpeaker, sendParticipantsUpdate, sendFilteredSpeakerUpdate } f
 import { sendWsMessage } from './ws_api.js';
 import { isInMeeting, sendMeetingJoin, startMeetingCheck } from './meeting.js';
 import { getPlatformAdapter } from './platforms/index.js';
+import { handleSnapshotRequest, resetSnapshots } from './screen_snapshot.js';
 
 /**
  * `meeting_ended` is broadcast to every extension client, and the bridge now
@@ -80,6 +81,12 @@ const FRAME_HANDLERS = new Map([
       if (notice) appendCopilotSystemMessage(notice);
     },
   ],
+  [
+    'screen_share_snapshot_request',
+    (data) => {
+      handleSnapshotRequest(data);
+    },
+  ],
 ]);
 
 export function connectWebSocket() {
@@ -137,6 +144,8 @@ export function connectWebSocket() {
     state.wsConnection.onclose = () => {
       console.log('[KTalk Transcript] WebSocket disconnected');
       state.wsConnected = false;
+      // A snapshot of this connection sends nothing over the next one.
+      resetSnapshots();
       updateWsIndicatorPlatform(false);
       // Surface the bridge drop in the Copilot tab — flip pending
       // placeholders to error and re-enable input. Otherwise an in-flight

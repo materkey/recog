@@ -40,6 +40,8 @@ jest.unstable_mockModule('./ui.js', () => ({
 jest.unstable_mockModule('./ws_api.js', () => ({
   sendWsMessage: (frame) => sent.push(frame.type),
 }));
+const snapshot = { handleSnapshotRequest: jest.fn(), resetSnapshots: jest.fn() };
+jest.unstable_mockModule('./screen_snapshot.js', () => snapshot);
 
 const { connectWebSocket } = await import('./ws.js');
 const { state } = await import('./state.js');
@@ -182,6 +184,14 @@ describe('bridge frames', () => {
     expect(ui.appendCopilotSystemMessage).not.toHaveBeenCalled();
   });
 
+  test('a screen_share_snapshot_request frame - received - goes to the snapshot handler', () => {
+    const frame = { type: 'screen_share_snapshot_request', request_id: 'r1' };
+
+    receive(frame);
+
+    expect(snapshot.handleSnapshotRequest).toHaveBeenCalledWith(frame);
+  });
+
   test('an unknown frame or broken JSON - received - reaches no handler', () => {
     const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -224,6 +234,7 @@ describe('bridge connection closing', () => {
     first.onclose();
 
     expect(state.wsConnected).toBe(false);
+    expect(snapshot.resetSnapshots).toHaveBeenCalled();
     expect(ui.updateWsIndicatorPlatform).toHaveBeenLastCalledWith(false);
     expect(ui.handleCopilotBridgeDisconnect).toHaveBeenCalled();
     expect(state.clockSyncTimer).toBeNull();

@@ -106,12 +106,15 @@ export function sendMeetingJoin() {
     state.currentMeetingUrl = url;
     // Reconnect may attach to a new backend recording for the same URL.
     titleSentForUrl = null;
-    sendWsMessage({
+    const join = {
       type: 'meeting_join',
       url: url,
       platform: platform,
       title: ''  // Title отправим позже когда страница загрузится
-    });
+    };
+    // The bridge asks for a screen share snapshot only a tab that offers it.
+    if (typeof getPlatformAdapter()?.getScreenShares === 'function') join.capabilities = ['screen_snapshot'];
+    sendWsMessage(join);
     console.log(`[${platform} Transcript] Sent meeting_join:`, url);
     // Supersede any pending title-retry chain from a prior join before starting
     // a fresh one (see `titleRetryGen`).

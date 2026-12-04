@@ -8,7 +8,7 @@
  * - $conf.jitsiConf - underlying Jitsi conference
  */
 
-import { isScreenShareTrack } from '../utils.js';
+import { isScreenShareTrack, isScreenShareVideoTrack } from '../utils.js';
 import { attachParticipant, detachParticipant, attachAllFromConf, dispose as audioAnalyzerDispose } from '../audio-analyzer.js';
 import {
   pcmAttachParticipant,
@@ -313,6 +313,39 @@ export class KTalkAdapter {
     }
 
     return participantId;
+  }
+
+  /**
+   * The screen shares of the other participants that are on, `{id, name, track}`
+   * with the Jitsi track; `name` is null when KTalk reports none. A hook of the
+   * screen share snapshot (screen_snapshot.js).
+   */
+  getScreenShares() {
+    const shares = [];
+    for (const jp of this.getConference()?.jitsiConf?.getParticipants?.() || []) {
+      const id = jp.getId?.() || jp._id;
+      for (const track of jp.getTracks?.() || []) {
+        if (isScreenShareVideoTrack(track) && track.isMuted?.() !== true) {
+          shares.push({ id, name: this._shareOwnerName(jp, id), track });
+        }
+      }
+    }
+    return shares;
+  }
+
+  _shareOwnerName(jitsiParticipant, id) {
+    const name = this.getParticipantName(id);
+    if (name && name !== id) return name;
+    return jitsiParticipant.getDisplayName?.() || null;
+  }
+
+  /** Whether the user shows their own screen, which the snapshot leaves out. */
+  isSharingOwnScreen() {
+    const conf = this.getConference();
+    if (conf?.isScreenSharing === true) return true;
+    return (conf?.jitsiConf?.getLocalTracks?.() || []).some(
+      (track) => isScreenShareVideoTrack(track) && track.isMuted?.() !== true
+    );
   }
 
   /**

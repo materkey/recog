@@ -19,6 +19,14 @@ export default {
     path: path.join(__dirname, 'dist'),
     filename: 'injected.js'
   },
+  module: {
+    rules: [
+      // The web UI's classic scripts the extension imports (image-parts.js) export
+      // through module.exports. Webpack would otherwise take this package's
+      // "type": "module" for them too and find no exports.
+      { test: /[\\/]crates[\\/]recog-web[\\/]static[\\/][^\\/]+\.js$/, type: 'javascript/auto' },
+    ],
+  },
   plugins: [
     new webpack.DefinePlugin({ __RECOG_CONFERENCE_HOSTS__: JSON.stringify(hosts), __RECOG_RUNTIME_VERSION__: JSON.stringify(packageVersion) }),
     {
