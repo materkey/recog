@@ -81,6 +81,8 @@ pub(crate) struct Clients {
     pub subscribers: BTreeSet<ClientId>,
     pub channels: BTreeSet<ClientId>,
     pub supervisors: BTreeSet<ClientId>,
+    /// `recog context screenshot` connections ([`crate::snapshot`]).
+    pub requesters: BTreeSet<ClientId>,
     pub timed_out: BTreeSet<ClientId>,
 }
 
@@ -94,6 +96,7 @@ impl Clients {
             || self.subscribers.contains(&id)
             || self.channels.contains(&id)
             || self.supervisors.contains(&id)
+            || self.requesters.contains(&id)
     }
 }
 
@@ -114,6 +117,13 @@ pub(crate) struct State {
     pub clock_offset: f64,
     pub pcm_drop_log_ts: HashMap<String, f64>,
     pub meeting_owner: Option<ClientId>,
+    /// Clients whose `meeting_join` advertised the screen share snapshot.
+    pub snapshot_capable: BTreeSet<ClientId>,
+    /// Ids of the snapshots that ended lately, with when: the owner may still answer
+    /// one, so a new request under its id would take that answer.
+    pub snapshots_ended: std::collections::VecDeque<(String, f64)>,
+    /// Screen share snapshots on their way, by request id.
+    pub snapshots: IndexMap<String, crate::snapshot::Snapshot>,
     pub golden_clients: u64,
     pub last_debug_update: f64,
     pub running: bool,
@@ -247,6 +257,9 @@ impl Bridge {
             clock_offset: 0.0,
             pcm_drop_log_ts: HashMap::new(),
             meeting_owner: None,
+            snapshot_capable: BTreeSet::new(),
+            snapshots_ended: std::collections::VecDeque::new(),
+            snapshots: IndexMap::new(),
             golden_clients: 0,
             last_debug_update: 0.0,
             running: false,

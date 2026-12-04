@@ -5,7 +5,9 @@
 //! extension's conference tabs, the webapp's `BridgeSubscriber`, the Copilot
 //! supervisor and the Copilot channel. Every socket starts as an extension and moves
 //! to its role on its hello. Browser pages must pass the Origin allowlist of
-//! `recog_core::ws_origin`; the Python daemons send no Origin and pass.
+//! `recog_core::ws_origin`; the Python daemons send no Origin and pass. A connection
+//! to [`snapshot::SNAPSHOT_PATH`] is a snapshot requester from its handshake on, and
+//! only one without an Origin is accepted.
 //!
 //! The boundary toward the live process (`recog-live`, not ported yet) is in
 //! [`hooks`]: the callbacks Python's `LiveTranscriber` registers become traits, and
@@ -41,6 +43,9 @@
 //! | `copilot_agent_status` | supervisor | the screen state of the agent-state merge |
 //! | `user_profile_refresh` | webapp | re-reads the identity: `user_profile_applied`/`_error`, `user_profile_updated` |
 //! | `ai_settings_refresh` | webapp | re-reads the policy: `ai_settings_applied`/`_error`, `copilot_settings_changed`, `copilot_policy_updated` |
+//! | `screen_share_snapshot_request` | requester | to the call's owner when its join advertised `screen_snapshot`, else a refusal ([`snapshot`]) |
+//! | `screen_share_snapshot_part` | extension (the owner asked) | rebuilt and queued to the requester |
+//! | `screen_share_snapshot` | extension (the owner asked) | rebuilt and queued to the requester as its last frame |
 //!
 //! Sent: `transcript`, `transcript_refine`, `transcript_history`, `new_meeting`,
 //! `meeting_join_rejected` (`ktalk_only`, `another_tab_active`,
@@ -51,8 +56,10 @@
 //! channel's per-request statuses), `get_recent_transcript_response`,
 //! `copilot_policy_updated`, `user_profile_updated`, `user_profile_applied`,
 //! `user_profile_error`, `ai_settings_applied`, `ai_settings_error`,
-//! `copilot_settings_changed`, `copilot_channel_unavailable`, and the relayed
-//! `copilot_spawn_request`/`copilot_stop_request`.
+//! `copilot_settings_changed`, `copilot_channel_unavailable`, the relayed
+//! `copilot_spawn_request`/`copilot_stop_request`, and to a requester's call owner
+//! `screen_share_snapshot_request`, to the requester the parts and
+//! `screen_share_snapshot` (an error of the bridge's own too).
 //!
 //! # Known differences from Python
 //!
@@ -79,8 +86,10 @@ pub mod introspect;
 pub mod json;
 pub mod meeting;
 mod messages;
+mod parts_relay;
 mod relay;
 mod server;
+pub mod snapshot;
 pub mod speakers;
 mod switch;
 pub mod testing;

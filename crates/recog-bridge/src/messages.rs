@@ -157,6 +157,12 @@ impl Bridge {
             protocol::MEETING_JOIN | protocol::MEETING_LEAVE | "meeting_title_update" | "request_transcript" => {
                 self.process_meeting_frame(msg_type, data, client).await
             }
+            protocol::SCREEN_SHARE_SNAPSHOT_REQUEST
+            | protocol::SCREEN_SHARE_SNAPSHOT_PART
+            | protocol::SCREEN_SHARE_SNAPSHOT => {
+                self.process_snapshot_frame(msg_type, data, client);
+                Ok(())
+            }
             _ => self.process_call_frame(msg_type, data, client).await,
         }
     }

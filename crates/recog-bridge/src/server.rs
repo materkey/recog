@@ -200,6 +200,8 @@ async fn keepalive(sink: &tokio::sync::Mutex<WsSink>, inbound: &InboundTx, await
 async fn serve_connection(bridge: Arc<Bridge>, tcp: TcpStream, peer: SocketAddr) {
     let origins = Arc::new(Mutex::new(Vec::new()));
     let seen = origins.clone();
+    let path = Arc::new(Mutex::new(String::new()));
+    let seen_path = path.clone();
     #[allow(clippy::result_large_err)] // the signature tungstenite's callback has
     let callback = move |request: &Request, response: Response| {
         let values: Vec<String> = request
@@ -220,6 +222,7 @@ async fn serve_connection(bridge: Arc<Bridge>, tcp: TcpStream, peer: SocketAddr)
             return Err(refusal);
         }
         seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(values);
+        *seen_path.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = request.uri().path().to_owned();
         Ok(response)
     };
     let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
@@ -247,6 +250,7 @@ async fn serve_connection(bridge: Arc<Bridge>, tcp: TcpStream, peer: SocketAddr)
         inbound,
         remote_address: python_address(&peer),
         origins: Some(origins),
+        path: std::mem::take(&mut *path.lock().unwrap_or_else(std::sync::PoisonError::into_inner)),
     };
     bridge.handle_client(connection).await;
     // The handler is done: the server closes the connection, as websockets does.
@@ -263,9 +267,16 @@ fn message_head(message: &Inbound) -> String {
     }
 }
 
+/// Frames the golden recorder leaves out: image bytes (a screen share, pasted images)
+/// are not part of a call's replay and would fill the recording, and a snapshot's
+/// closing answer is the extension's text, recorded before the bridge rebuilds it.
+const GOLDEN_SKIPPED: [&str; 3] =
+    [protocol::SCREEN_SHARE_SNAPSHOT_PART, protocol::SCREEN_SHARE_SNAPSHOT, protocol::COPILOT_CHAT_IMAGE_PART];
+
 /// What a socket that left the sets was, and what it left behind.
 #[derive(Default)]
 struct Departure {
+    was_requester: bool,
     was_subscriber: bool,
     was_channel: bool,
     was_supervisor: bool,
@@ -278,7 +289,9 @@ struct Departure {
 impl Departure {
     /// The role the disconnect log names.
     fn role(&self) -> &'static str {
-        if self.was_supervisor {
+        if self.was_requester {
+            "Snapshot requester"
+        } else if self.was_supervisor {
             "Copilot supervisor"
         } else if self.was_channel {
             "Copilot channel"
@@ -293,7 +306,10 @@ impl Departure {
 impl Bridge {
     /// `_handle_client(websocket)`: one connection from accept to cleanup.
     pub async fn handle_client(self: &Arc<Self>, connection: Connection) {
-        let Connection { sink, mut inbound, remote_address, origins } = connection;
+        if connection.path == crate::snapshot::SNAPSHOT_PATH {
+            return self.serve_requester(connection).await;
+        }
+        let Connection { sink, mut inbound, remote_address, origins, .. } = connection;
         // WebSockets bypass CORS: refuse pages that are neither a conference host nor
         // the webapp before the socket is registered or a frame is read. The Python
         // clients send no Origin and pass.
@@ -326,7 +342,9 @@ impl Bridge {
                 }
             };
             let Some(data) = self.parse_inbound(&message) else { continue };
-            if let (Some(tap), Some(n)) = (&golden, golden_client) {
+            if let (Some(tap), Some(n)) = (&golden, golden_client)
+                && !GOLDEN_SKIPPED.contains(&data.get("type").and_then(Value::as_str).unwrap_or(""))
+            {
                 tap.frame(n, &data);
             }
             self.handle_frame(&client, &data).await;
@@ -390,7 +408,7 @@ impl Bridge {
     }
 
     /// `json.loads(message)`, or None with the message's head logged.
-    fn parse_inbound(&self, message: &Inbound) -> Option<Value> {
+    pub(crate) fn parse_inbound(&self, message: &Inbound) -> Option<Value> {
         let parsed = match message {
             Inbound::Text(text) => pyjson::loads(text),
             Inbound::Binary(bytes) => pyjson::loads_bytes(bytes),
@@ -439,9 +457,14 @@ impl Bridge {
 
     /// The `finally` of `_handle_client`: the socket leaves every set, its role's
     /// cleanup runs, and the meeting ends when its owner or the last extension left.
-    async fn disconnect(self: &Arc<Self>, client: &Arc<Client>) {
+    pub(crate) async fn disconnect(self: &Arc<Self>, client: &Arc<Client>) {
         let gone = self.leave_client_sets(client);
         self.log(&format!("[KTalk Bridge] {} disconnected", gone.role()));
+        if gone.was_requester {
+            self.drop_snapshots_of_requester(client.id);
+            return;
+        }
+        self.fail_snapshots_of_owner(client.id);
         if gone.was_channel && gone.no_channels {
             self.on_last_channel_gone().await;
         }
@@ -461,6 +484,7 @@ impl Bridge {
         let mut st = self.st();
         let c = &mut st.clients;
         let mut gone = Departure {
+            was_requester: c.requesters.contains(&client.id),
             was_subscriber: c.subscribers.contains(&client.id),
             was_channel: c.channels.contains(&client.id),
             was_supervisor: c.supervisors.contains(&client.id),
@@ -470,8 +494,11 @@ impl Bridge {
         c.subscribers.remove(&client.id);
         c.channels.remove(&client.id);
         c.supervisors.remove(&client.id);
+        c.requesters.remove(&client.id);
         c.timed_out.remove(&client.id);
         c.all.remove(&client.id);
+        st.snapshot_capable.remove(&client.id);
+        let c = &st.clients;
         (gone.no_extensions, gone.no_channels, gone.no_supervisors) =
             (c.connected.is_empty(), c.channels.is_empty(), c.supervisors.is_empty());
         gone.was_owner = st.meeting_owner == Some(client.id);
@@ -572,6 +599,7 @@ impl Bridge {
         if let (Some(segment), Some(live)) = (segment, self.wired().live) {
             live.segment_completed(&segment);
         }
+        self.check_snapshot_deadlines();
         // Supervisor silence must flip the chip with no frame to trigger the merge.
         self.recompute_agent_state(None).await;
     }

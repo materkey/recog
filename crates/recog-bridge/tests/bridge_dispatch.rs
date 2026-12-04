@@ -33,6 +33,15 @@ async fn given_each_frame_type_when_processed_then_its_own_handler_answers() {
         (r#"{"type": "meeting_leave"}"#, "Left meeting (reason: user_left)"),
         (r#"{"type": "pcm_chunk"}"#, "Malformed pcm_chunk frame, skipped: 'pid'"),
         (r#"{"type": "speaker_update", "speaker": {"name": "Alice"}}"#, "First speaker received: Alice"),
+        (
+            r#"{"type": "screen_share_snapshot_request", "request_id": "r1", "meeting_id": "m1"}"#,
+            "screen_share_snapshot_request from a client that is not a snapshot requester — ignored",
+        ),
+        (
+            r#"{"type": "screen_share_snapshot_part", "request_id": "r1"}"#,
+            "screen_share_snapshot_part for an unknown request — dropped",
+        ),
+        (r#"{"type": "screen_share_snapshot"}"#, "screen_share_snapshot missing/invalid request_id — ignored"),
     ];
     for (frame, line) in cases {
         // given

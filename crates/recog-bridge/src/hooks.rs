@@ -185,6 +185,17 @@ pub trait PolicySource: Send + Sync {
     /// # Errors
     /// The settings cannot be read or are invalid.
     fn read_policy(&self) -> Result<CopilotPolicy, String>;
+
+    /// Whether a frame of a screen share may be asked for now: the AI functions level
+    /// allows a manual request and Privacy is off, read afresh. `recog context
+    /// screenshot` checks the same itself; the bridge holds any other client that asks
+    /// it directly to the same rules.
+    ///
+    /// # Errors
+    /// The word the request is refused with.
+    fn screens_allowed(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
 }
 
 /// A policy that does not change: the shipped default, or a test's.

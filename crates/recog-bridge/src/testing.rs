@@ -167,12 +167,24 @@ impl FakeConnection {
         remote_address: &str,
         origins: Option<Vec<String>>,
     ) -> (Self, Connection) {
+        Self::with_path(sink, "/", remote_address, origins)
+    }
+
+    /// A connection to `path` (the snapshot requester's own).
+    #[must_use]
+    pub fn with_path(
+        sink: Arc<RecordingSink>,
+        path: &str,
+        remote_address: &str,
+        origins: Option<Vec<String>>,
+    ) -> (Self, Connection) {
         let queue = Arc::new(Queue::default());
         let connection = Connection {
             sink: sink.clone(),
             inbound: Box::pin(QueueStream(queue.clone())),
             remote_address: remote_address.to_owned(),
             origins,
+            path: path.to_owned(),
         };
         (Self { sink, queue }, connection)
     }
@@ -290,13 +302,17 @@ impl recog_core::time::Clock for ManualClock {
     }
 }
 
-/// A policy the test switches.
-pub struct SwitchablePolicy(pub Mutex<Result<CopilotPolicy, String>>);
+/// A policy the test switches, and its answer about screen share frames.
+pub struct SwitchablePolicy(pub Mutex<Result<CopilotPolicy, String>>, pub Mutex<Result<(), &'static str>>);
 
 impl SwitchablePolicy {
     #[must_use]
     pub fn enabled() -> Arc<Self> {
-        Arc::new(Self(Mutex::new(Ok(default_policy()))))
+        Arc::new(Self(Mutex::new(Ok(default_policy())), Mutex::new(Ok(()))))
+    }
+
+    pub fn set_screens(&self, allowed: Result<(), &'static str>) {
+        *lock(&self.1) = allowed;
     }
 
     pub fn set(&self, policy: Result<CopilotPolicy, String>) {
@@ -313,6 +329,10 @@ impl SwitchablePolicy {
 impl PolicySource for SwitchablePolicy {
     fn read_policy(&self) -> Result<CopilotPolicy, String> {
         lock(&self.0).clone()
+    }
+
+    fn screens_allowed(&self) -> Result<(), &'static str> {
+        *lock(&self.1)
     }
 }
 

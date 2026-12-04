@@ -99,6 +99,7 @@ async fn given_binary_frames_when_received_then_parsed_like_text_and_invalid_one
         inbound: futures_util::stream::iter(messages).boxed(),
         remote_address: ADDRESS.to_owned(),
         origins: None,
+        path: "/".to_owned(),
     };
     // when
     h.bridge.handle_client(connection).await;
@@ -151,8 +152,9 @@ async fn given_each_role_when_it_disconnects_then_named_in_the_log() {
         task.await.unwrap();
         // then
         assert!(h.logged(&format!("[KTalk Bridge] {name} disconnected")), "{name}: {:?}", h.logs());
-        let others =
-            ["Copilot supervisor", "Copilot channel", "Subscriber", "Client"].into_iter().filter(|n| *n != name);
+        let others = ["Copilot supervisor", "Copilot channel", "Subscriber", "Client", "Snapshot requester"]
+            .into_iter()
+            .filter(|n| *n != name);
         for other in others {
             assert!(!h.logged(&format!("[KTalk Bridge] {other} disconnected")), "{name}: {:?}", h.logs());
         }

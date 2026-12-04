@@ -46,13 +46,15 @@ pub enum Inbound {
 
 /// What a connection hands the bridge: its sink, its messages until it closes (an
 /// error ends it as Python's `ConnectionClosedError` does), its peer address as Python
-/// prints it, and the Origin header values of its handshake (None when the transport
-/// has no handshake, like the Python tests' fakes).
+/// prints it, the Origin header values of its handshake (None when the transport has
+/// no handshake, like the Python tests' fakes) and the path it asked for
+/// ([`crate::snapshot::SNAPSHOT_PATH`] makes a snapshot requester).
 pub struct Connection {
     pub sink: Arc<dyn ClientSink>,
     pub inbound: BoxStream<'static, Result<Inbound, String>>,
     pub remote_address: String,
     pub origins: Option<Vec<String>>,
+    pub path: String,
 }
 
 /// A registered client.

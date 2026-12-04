@@ -157,3 +157,18 @@ async fn given_a_peer_that_never_answers_pings_when_two_intervals_pass_then_clos
         "[KTalk Bridge] Connection error: sent 1011 (internal error) keepalive ping timeout; no close frame received";
     assert!(wait_for(|| h.logged(expected)).await, "{:?}", h.logs());
 }
+
+#[tokio::test]
+async fn given_the_snapshot_path_in_the_handshake_when_connected_then_a_requester_and_no_extension() {
+    // given
+    let h = Harness::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}{}", listener.local_addr().unwrap(), recog_bridge::snapshot::SNAPSHOT_PATH);
+    let bridge = h.bridge.clone();
+    tokio::spawn(async move { bridge.accept(listener).await });
+    // when
+    let _ws = tokio_tungstenite::connect_async(url).await.unwrap().0;
+    // then
+    assert!(wait_for(|| h.bridge.clients_in(recog_bridge::Role::Requester).len() == 1).await, "{:?}", h.logs());
+    assert!(h.bridge.clients_in(recog_bridge::Role::Extension).is_empty());
+}

@@ -18,6 +18,8 @@ pub enum Role {
     Subscriber,
     Channel,
     Supervisor,
+    /// A `recog context screenshot` connection.
+    Requester,
 }
 
 impl Bridge {
@@ -31,6 +33,7 @@ impl Bridge {
             Role::Subscriber => &mut st.clients.subscribers,
             Role::Channel => &mut st.clients.channels,
             Role::Supervisor => &mut st.clients.supervisors,
+            Role::Requester => &mut st.clients.requesters,
         };
         set.insert(client.id);
         client
@@ -44,6 +47,7 @@ impl Bridge {
         c.subscribers.remove(&id);
         c.channels.remove(&id);
         c.supervisors.remove(&id);
+        c.requesters.remove(&id);
         c.timed_out.remove(&id);
         c.all.remove(&id);
     }
@@ -59,6 +63,7 @@ impl Bridge {
             (&c.subscribers, Role::Subscriber),
             (&c.channels, Role::Channel),
             (&c.supervisors, Role::Supervisor),
+            (&c.requesters, Role::Requester),
         ] {
             if set.contains(&id) {
                 roles.push(role);
@@ -77,6 +82,7 @@ impl Bridge {
             Role::Subscriber => &c.subscribers,
             Role::Channel => &c.channels,
             Role::Supervisor => &c.supervisors,
+            Role::Requester => &c.requesters,
         };
         set.iter().copied().collect()
     }
@@ -95,6 +101,17 @@ impl Bridge {
 
     pub fn set_pending_request(&self, request_id: &str, meeting_id: &str) {
         self.st().pending.insert(request_id.to_owned(), meeting_id.to_owned());
+    }
+
+    /// The screen share snapshots on their way, by request id.
+    #[must_use]
+    pub fn pending_snapshots(&self) -> Vec<String> {
+        self.st().snapshots.keys().cloned().collect()
+    }
+
+    /// The cleanup of a client's departure (the `finally` of `_handle_client`).
+    pub async fn disconnect_client(self: &Arc<Self>, client: &Arc<Client>) {
+        self.disconnect(client).await;
     }
 
     /// `_meeting_owner_ws`.

@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use recog_ai::settings::{AiSettingsStore, Fallback};
+use recog_ai::settings::{AiSettingsStore, Fallback, access_of};
+use recog_core::privacy::{PrivacySource as _, PrivacyStore};
 use recog_core::pyjson::Value;
 
 use crate::hooks::{BoxFuture, CopilotPolicy, IncrementGenerator, PolicySource};
@@ -31,6 +32,17 @@ impl PolicySource for AiSettingsPolicy {
             // level must allow a click too.
             enabled: Value::Bool(task.enabled.unwrap_or(true) && task.access.allows_manual()),
         })
+    }
+
+    /// The same files `recog context screenshot` reads, beside `ai-settings.json`.
+    fn screens_allowed(&self) -> Result<(), &'static str> {
+        let snapshot = self.0.read().map_err(|_| "settings_unreadable")?;
+        if !access_of(&snapshot).allows_manual() {
+            return Err("ai_off");
+        }
+        let data_dir = self.0.path.parent().ok_or("settings_unreadable")?;
+        let privacy = PrivacyStore::new(data_dir).read().map_err(|_| "settings_unreadable")?;
+        if privacy.enabled { Err("privacy") } else { Ok(()) }
     }
 }
 
@@ -60,5 +72,30 @@ mod tests {
         .unwrap();
         let policy = AiSettingsPolicy(AiSettingsStore::new(dir.path(), None).with_legacy_env(LegacyEnv::default()));
         assert_eq!(policy.read_policy().unwrap().enabled, Value::Bool(false));
+    }
+
+    fn screens_with(access: &str, privacy: Option<&str>) -> Result<(), &'static str> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ai-settings.json"),
+            format!(
+                r#"{{"version": 1, "revision": "0f8fad5b-d9cb-469f-a165-70867728950e", "models": {{}}, "tasks": {{}}, "access": "{access}"}}"#
+            ),
+        )
+        .unwrap();
+        if let Some(privacy) = privacy {
+            std::fs::write(dir.path().join("privacy.json"), privacy).unwrap();
+        }
+        AiSettingsPolicy(AiSettingsStore::new(dir.path(), None).with_legacy_env(LegacyEnv::default())).screens_allowed()
+    }
+
+    #[test]
+    fn given_each_setting_when_screens_asked_then_allowed_only_with_ai_on_and_privacy_off() {
+        assert_eq!(screens_with("manual", None), Ok(()));
+        assert_eq!(screens_with("automatic", Some(r#"{"enabled": false}"#)), Ok(()));
+        assert_eq!(screens_with("off", None), Err("ai_off"));
+        assert_eq!(screens_with("manual", Some(r#"{"enabled": true}"#)), Err("privacy"));
+        assert_eq!(screens_with("manual", Some("{broken")), Err("settings_unreadable"));
+        assert_eq!(screens_with("bogus", None), Err("settings_unreadable"));
     }
 }
