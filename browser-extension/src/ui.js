@@ -1,7 +1,10 @@
 import { state, constants } from './state.js';
 import { formatBioReadText, normalizeBioReadSettings, BIOREAD_LIMITS, BIOREAD_SETTINGS_KEY } from './bioread.js';
 import { getUncertainSuffix, escapeHtml, toTrustedHtml } from './utils.js';
-import { sendCopilotChatMessage } from './ws_api.js';
+import { sendCopilotChatMessage, newCopilotRequestId } from './ws_api.js';
+import {
+  LOST, PREPARING, STALE_SERVICES, addImages, imagesLabel, pastedImageFiles, preparing, previewCanvas, sendImages
+} from './copilot_attachments.js';
 import { getPlatformAdapter, isJitsiPlatform } from './platforms/index.js';
 import { initVas3kUI, updateVas3kWsIndicator, addVas3kTranscriptLine, clearVas3kTranscript, ensureVas3kCopilotHost, setVas3kCopilotActivateHandler } from './ui-vas3k.js';
 
@@ -686,6 +689,48 @@ export function injectStyles() {
         opacity: 0.5;
         cursor: not-allowed;
       }
+      .ktalk-copilot-attachments {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .ktalk-copilot-attachments:empty {
+        display: none;
+      }
+      .ktalk-copilot-attachment {
+        position: relative;
+        display: flex;
+      }
+      .ktalk-copilot-attachment canvas,
+      .copilot-msg-images canvas {
+        max-width: 96px;
+        max-height: 72px;
+        border-radius: 4px;
+        border: 1px solid rgba(255, 255, 255, 0.15);
+      }
+      .ktalk-copilot-attachment-remove {
+        position: absolute;
+        top: -6px;
+        right: -6px;
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: none;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.75);
+        color: #fff;
+        font-size: 12px;
+        line-height: 18px;
+        cursor: pointer;
+      }
+      .copilot-msg-images {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 6px;
+        font-size: 12px;
+        color: rgba(255, 255, 255, 0.6);
+      }
 
     `;
   document.head.appendChild(styles);
@@ -971,6 +1016,7 @@ export function createCopilotContent() {
         <div class="ktalk-copilot-empty">Сообщений пока нет.</div>
       </div>
       <div class="ktalk-copilot-input-area">
+        <div class="ktalk-copilot-attachments"></div>
         <textarea class="ktalk-copilot-input" rows="2" placeholder="Спросить Claude..."></textarea>
         <div class="ktalk-copilot-input-row">
           <button type="button" class="ktalk-copilot-send-btn">Send</button>
@@ -992,8 +1038,10 @@ export function createCopilotContent() {
 
   const sendBtn = state.copilotContentElement.querySelector('.ktalk-copilot-send-btn');
   sendBtn.addEventListener('click', () => submitCopilotInput());
+  listenForCopilotPaste();
 
   panelBody.appendChild(state.copilotContentElement);
+  renderCopilotAttachments();
   // Replay accumulated history: the host SPA (KTalk sidebar re-render on
   // channel switch, panel close/reopen) drops the injected DOM, but
   // state.copilotMessages survives — without a replay the rebuilt panel
@@ -1019,6 +1067,82 @@ function getCopilotMessagesEl() {
 
 function getCopilotInputEl() {
   return state.copilotContentElement?.querySelector('.ktalk-copilot-input') || null;
+}
+
+let copilotPasteListening = false;
+
+// On the window, in the capture phase: the conference page may handle a paste
+// before it reaches the input, and an image meant for the Copilot must not reach
+// the meeting's own chat.
+function listenForCopilotPaste() {
+  if (copilotPasteListening) return;
+  copilotPasteListening = true;
+  window.addEventListener('paste', handleCopilotPaste, true);
+}
+
+// An image pasted into the Copilot input is attached to the next question; text,
+// and anything pasted elsewhere, is left alone.
+function handleCopilotPaste(event) {
+  const input = getCopilotInputEl();
+  if (!input || event.target !== input) return;
+  const files = pastedImageFiles(event.clipboardData);
+  if (files.length === 0) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (!state.copilotChatImages) {
+    appendCopilotError(STALE_SERVICES);
+    return;
+  }
+  void attachCopilotImages(files);
+}
+
+async function attachCopilotImages(files) {
+  const error = await addImages(state.copilotAttachments, files);
+  if (error) appendCopilotError(error);
+  renderCopilotAttachments();
+}
+
+function renderCopilotAttachments() {
+  const strip = state.copilotContentElement?.querySelector('.ktalk-copilot-attachments');
+  if (!strip) return;
+  strip.replaceChildren(...state.copilotAttachments.map(copilotAttachmentChip));
+}
+
+function copilotAttachmentChip(image) {
+  const chip = document.createElement('div');
+  chip.className = 'ktalk-copilot-attachment';
+  chip.appendChild(previewCanvas(image.preview));
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'ktalk-copilot-attachment-remove';
+  remove.title = 'Убрать картинку';
+  remove.textContent = '×';
+  remove.addEventListener(
+    'click',
+    () => removeCopilotAttachment(image)
+  );
+  chip.appendChild(remove);
+  return chip;
+}
+
+function removeCopilotAttachment(image) {
+  const at = state.copilotAttachments.indexOf(image);
+  if (at >= 0) state.copilotAttachments.splice(at, 1);
+  renderCopilotAttachments();
+}
+
+// The previews of a question's images, or how many there were when the previews
+// are not at hand.
+function appendCopilotImages(wrapper, msg) {
+  if (!msg.image_count) return;
+  const images = document.createElement('div');
+  images.className = 'copilot-msg-images';
+  if (msg.previews?.length) {
+    images.append(...msg.previews.map(previewCanvas));
+  } else {
+    images.textContent = imagesLabel(msg.image_count);
+  }
+  wrapper.insertBefore(images, wrapper.querySelector('.copilot-msg-actions'));
 }
 
 function refreshCopilotMuteButton() {
@@ -1146,6 +1270,7 @@ export function renderCopilotMessage(msg) {
   }
 
   wrapper.innerHTML = toTrustedHtml(headerHtml + textHtml + actionsHtml);
+  appendCopilotImages(wrapper, msg);
 
   const copyBtn = wrapper.querySelector('.copilot-msg-copy-btn');
   if (copyBtn) {
@@ -1244,56 +1369,33 @@ function nextCopilotId() {
   return 'copilot-msg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 }
 
-function submitCopilotInput() {
-  const input = getCopilotInputEl();
-  if (!input) return;
-  const text = (input.value || '').trim();
-  if (!text) return;
-
-  // Bail before mutating the input or queueing a placeholder if the WS
-  // is down — `sendWsMessage` silently no-ops on a closed socket, and
-  // the user would otherwise see a permanently disabled input with a
-  // spinner that can never resolve.
+function copilotBridgeOpen() {
   const ws = state.wsConnection;
-  if (!state.wsConnected || !ws || ws.readyState !== WebSocket.OPEN) {
-    appendCopilotMessage({
-      id: nextCopilotId(),
-      kind: 'error',
-      text: 'Bridge offline: сообщение не отправлено.',
-      time: nowDisplay()
-    });
-    return;
-  }
+  return Boolean(state.wsConnected && ws && ws.readyState === WebSocket.OPEN);
+}
 
-  const meetingTitleNow = document.title || meetingTitle || '';
-  let requestId;
-  try {
-    requestId = sendCopilotChatMessage({
-      text,
-      meetingId: state.currentMeetingId,
-      meetingTitle: meetingTitleNow,
-      transcriptWindow: buildCopilotTranscriptWindow()
-    });
-  } catch (err) {
-    console.log('[KTalk Copilot] send failed', err);
-    appendCopilotMessage({
-      id: nextCopilotId(),
-      kind: 'error',
-      text: 'Не удалось отправить сообщение в Copilot.',
-      time: nowDisplay()
-    });
-    return;
-  }
+function copilotQuestionFields(text) {
+  return {
+    text,
+    meetingId: state.currentMeetingId,
+    meetingTitle: document.title || meetingTitle || '',
+    transcriptWindow: buildCopilotTranscriptWindow()
+  };
+}
 
+// The user's bubble (with the previews of its images) and Claude's placeholder of
+// a question, and its pending entry; the placeholder's id.
+function addCopilotPlaceholders(requestId, text, images = []) {
   const userId = nextCopilotId();
   const assistantId = nextCopilotId();
-  appendCopilotMessage({
-    id: userId,
-    kind: 'user',
-    text,
-    request_id: requestId,
-    time: nowDisplay()
-  });
+  const question = { id: userId, kind: 'user', text, request_id: requestId, time: nowDisplay() };
+  if (images.length > 0) {
+    question.image_count = images.length;
+    question.previews = images.map(
+      (image) => image.preview
+    );
+  }
+  appendCopilotMessage(question);
   appendCopilotMessage({
     id: assistantId,
     kind: 'assistant',
@@ -1303,9 +1405,84 @@ function submitCopilotInput() {
     time: nowDisplay()
   });
   state.copilotPending.set(requestId, { userId, assistantId, createdAt: Date.now() });
+  return assistantId;
+}
 
+function submitCopilotInput() {
+  const input = getCopilotInputEl();
+  if (!input) return;
+  const text = (input.value || '').trim();
+  const withImages = state.copilotAttachments.length > 0;
+  if (!text && !withImages) return;
+
+  // Bail before mutating the input or queueing a placeholder if the WS
+  // is down — `sendWsMessage` silently no-ops on a closed socket, and
+  // the user would otherwise see a permanently disabled input with a
+  // spinner that can never resolve.
+  if (!copilotBridgeOpen()) {
+    appendCopilotError('Bridge offline: сообщение не отправлено.');
+    return;
+  }
+  if (withImages) {
+    submitCopilotImages(input, text);
+    return;
+  }
+
+  let requestId;
+  try {
+    requestId = sendCopilotChatMessage(copilotQuestionFields(text));
+  } catch (err) {
+    console.log('[KTalk Copilot] send failed', err);
+    appendCopilotError('Не удалось отправить сообщение в Copilot.');
+    return;
+  }
+  addCopilotPlaceholders(requestId, text);
   input.value = '';
   setCopilotInputBusy(true);
+}
+
+// A question with images: its placeholder first, so that a reply or a failure has
+// its bubble, then its parts and the question, all on the connection they started
+// on. The text may be empty: the images are the question.
+function submitCopilotImages(input, text) {
+  if (!state.copilotChatImages) {
+    appendCopilotError(STALE_SERVICES);
+    return;
+  }
+  // Taken now, a picture still being prepared would go with the next question.
+  if (preparing(state.copilotAttachments)) {
+    appendCopilotError(PREPARING);
+    return;
+  }
+  const images = state.copilotAttachments.splice(0);
+  renderCopilotAttachments();
+  const requestId = newCopilotRequestId();
+  const assistantId = addCopilotPlaceholders(requestId, text, images);
+  input.value = '';
+  void deliverCopilotImages(requestId, copilotQuestionFields(text), images, assistantId);
+}
+
+async function deliverCopilotImages(requestId, fields, images, assistantId) {
+  const ws = state.wsConnection;
+  const isOpen = () => state.wsConnection === ws && ws.readyState === WebSocket.OPEN;
+  let sent = false;
+  try {
+    sent = await sendImages(requestId, images, {
+      send: (frame) => ws.send(frame),
+      isOpen
+    });
+  } catch (err) {
+    console.log('[KTalk Copilot] images not sent', err);
+  }
+  if (sent && isOpen()) {
+    sendCopilotChatMessage({ ...fields, requestId, imageCount: images.length });
+    return;
+  }
+  // A closed bridge connection has already failed every placeholder.
+  if (state.copilotPending.has(requestId)) {
+    failCopilotPlaceholder(assistantId, LOST);
+    settleCopilotRequest(requestId);
+  }
 }
 
 function findPendingAssistantId(requestId) {
@@ -1392,6 +1569,8 @@ function applyCopilotAgentState(data) {
   // from the channel/per-request indicator. Reset to ⚫ is delivered as an
   // explicit `agent_state: offline` frame (never on `meeting_ended`, whose
   // last-extension-gone path fires after the extension is already gone).
+  // Every agent-state frame of a bridge that relays pasted images says so.
+  state.copilotChatImages = data?.chat_images === true;
   const next = data && data.agent_state;
   if (COPILOT_AGENT_CHIP[next]) {
     state.copilotAgentState = next;

@@ -62,16 +62,19 @@ export function sendWsPcmTransportStats(stats) {
   });
 }
 
-function generateCopilotRequestId() {
+export function newCopilotRequestId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return 'copilot_' + crypto.randomUUID();
   }
   return 'copilot_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
 }
 
-export function sendCopilotChatMessage({ text, meetingId, meetingTitle, transcriptWindow }) {
-  const requestId = generateCopilotRequestId();
-  sendWsMessage({
+// A question with images is sent under the id its parts already went with, and says
+// how many there are.
+export function sendCopilotChatMessage({
+  text, meetingId, meetingTitle, transcriptWindow, requestId = newCopilotRequestId(), imageCount = 0
+}) {
+  const message = {
     type: 'copilot_chat_message',
     request_id: requestId,
     text: text,
@@ -79,6 +82,8 @@ export function sendCopilotChatMessage({ text, meetingId, meetingTitle, transcri
     meeting_title: meetingTitle || null,
     transcript_window: transcriptWindow || [],
     created_at: Date.now()
-  });
+  };
+  if (imageCount > 0) message.image_count = imageCount;
+  sendWsMessage(message);
   return requestId;
 }

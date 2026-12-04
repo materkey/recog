@@ -72,6 +72,10 @@ export const state = {
   copilotAgentState: 'offline',
   copilotLastProactiveAt: 0,
   copilotContentElement: null,
+  // Images pasted for the next question (copilot_attachments.js).
+  copilotAttachments: [],
+  // The bridge of this connection relays pasted images (its agent_state primer).
+  copilotChatImages: false,
   isCopilotActive: false,
   copilotUnread: false,
   lastAiView: localStorage.getItem(constants.AI_LAST_VIEW_KEY) || 'transcript',

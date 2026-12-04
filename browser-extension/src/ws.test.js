@@ -93,6 +93,15 @@ test('join refused (no current meeting url) - transcript_history - participants 
   expect(sent).toEqual([]);
 });
 
+test('images allowed by the last bridge - a new connection opens - not allowed until its own primer says so', () => {
+  state.copilotChatImages = true;
+  connectWebSocket();
+
+  state.wsConnection.onopen();
+
+  expect(state.copilotChatImages).toBe(false);
+});
+
 test('outside a meeting - bridge connection opens - neither join nor participants are sent', () => {
   inMeeting = false;
   connectWebSocket();

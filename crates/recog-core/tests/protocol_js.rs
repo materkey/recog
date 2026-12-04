@@ -46,6 +46,7 @@ const SHARED_WITH_JS: &[(&str, &[Side])] = &[
     (p::SCREEN_SHARE_SNAPSHOT_PART, &[Side::Extension]),
     (p::SCREEN_SHARE_SNAPSHOT, &[Side::Extension]),
     (p::CAPABILITY_SCREEN_SNAPSHOT, &[Side::Extension]),
+    (p::COPILOT_CHAT_IMAGE_PART, &[Side::Extension]),
 ];
 
 fn repo_root() -> PathBuf {

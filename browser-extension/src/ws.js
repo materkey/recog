@@ -109,6 +109,9 @@ export function connectWebSocket() {
       // Without this reset the indicator would stay stuck on "channel
       // offline" forever even after the channel came back.
       state.copilotChannelStatus = 'unknown';
+      // Pasted images go only to a bridge whose own agent_state primer says it
+      // relays them: the bridge may have been updated or rolled back meanwhile.
+      state.copilotChatImages = false;
 
       // Send participants for both KTalk and vas3k. The join goes first: the
       // bridge clears participant and speaker state on meeting_join, and an

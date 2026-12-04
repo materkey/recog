@@ -351,3 +351,218 @@ describe('Copilot placeholder updates', () => {
     expect(placeholder().querySelector('.copilot-msg-text').textContent).toBe('Bridge offline: соединение прервано.');
   });
 });
+
+describe('Copilot pasted images', () => {
+  const realGetContext = HTMLCanvasElement.prototype.getContext;
+
+  beforeEach(() => {
+    reset();
+    state.copilotAttachments = [];
+    state.copilotChatImages = true;
+    globalThis.createImageBitmap = jest.fn(async () => ({ width: 800, height: 600, close: jest.fn() }));
+    globalThis.OffscreenCanvas = class {
+      constructor(width, height) {
+        Object.assign(this, { width, height });
+      }
+
+      getContext() {
+        return { drawImage: () => {} };
+      }
+
+      async convertToBlob() {
+        return { arrayBuffer: async () => new Uint8Array(100).buffer };
+      }
+    };
+    HTMLCanvasElement.prototype.getContext = () => ({ drawImage: () => {} });
+    // jsdom has none; the parts yield to the page through one between them.
+    globalThis.MessageChannel = class {
+      constructor() {
+        this.port1 = { onmessage: null, close: () => {} };
+        this.port2 = {
+          postMessage: () => Promise.resolve().then(
+            () => this.port1.onmessage?.({})
+          ),
+        };
+      }
+    };
+  });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = realGetContext;
+    delete globalThis.MessageChannel;
+  });
+
+  function paste(target, items) {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        items: items.map(
+          ([kind, type]) => ({ kind, type, getAsFile: () => ({ type }) })
+        ),
+      },
+    });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  async function settle() {
+    for (let i = 0; i < 20; i++) await flush();
+  }
+
+  const strip = (content) => content.querySelectorAll('.ktalk-copilot-attachment');
+
+  test('an image pasted into the input - pasted - attached to the next question and kept from the page', async () => {
+    const content = ui.createCopilotContent();
+    const pageListener = jest.fn();
+    document.addEventListener('paste', pageListener);
+
+    const event = paste(content.querySelector('.ktalk-copilot-input'), [['file', 'image/png']]);
+    await settle();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(pageListener).not.toHaveBeenCalled();
+    expect(state.copilotAttachments).toHaveLength(1);
+    expect(strip(content)).toHaveLength(1);
+    document.removeEventListener('paste', pageListener);
+  });
+
+  test('a preview the page will not let be drawn - pasted - attached, its square left empty', async () => {
+    HTMLCanvasElement.prototype.getContext = () => ({
+      drawImage: () => {
+        throw new Error('tainted');
+      },
+    });
+    const content = ui.createCopilotContent();
+
+    paste(content.querySelector('.ktalk-copilot-input'), [['file', 'image/png']]);
+    await settle();
+
+    expect(state.copilotAttachments).toHaveLength(1);
+    expect(strip(content)[0].querySelector('canvas')).not.toBeNull();
+  });
+
+  test('services older than the extension - image pasted - refused with how to update them', async () => {
+    state.copilotChatImages = false;
+    const content = ui.createCopilotContent();
+
+    const event = paste(content.querySelector('.ktalk-copilot-input'), [['file', 'image/png']]);
+    await settle();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(state.copilotAttachments).toEqual([]);
+    expect(texts().at(-1)).toContain('recog service restart');
+  });
+
+  test('text pasted, or an image pasted elsewhere - pasted - left to the input and the page', async () => {
+    const content = ui.createCopilotContent();
+    document.body.insertAdjacentHTML('beforeend', '<textarea class="page-chat"></textarea>');
+
+    const text = paste(content.querySelector('.ktalk-copilot-input'), [['string', 'text/plain']]);
+    const elsewhere = paste(document.querySelector('.page-chat'), [['file', 'image/png']]);
+    await settle();
+
+    expect(text.defaultPrevented).toBe(false);
+    expect(elsewhere.defaultPrevented).toBe(false);
+    expect(state.copilotAttachments).toEqual([]);
+  });
+
+  test('five images pasted at once - pasted - four attached and the limit shown', async () => {
+    const content = ui.createCopilotContent();
+
+    paste(content.querySelector('.ktalk-copilot-input'), Array.from({ length: 5 }, () => ['file', 'image/png']));
+    await settle();
+
+    expect(state.copilotAttachments).toHaveLength(4);
+    expect(strip(content)).toHaveLength(4);
+    expect(texts().at(-1)).toBe('Можно приложить не больше 4 картинок.');
+  });
+
+  test('an attachment - its remove button clicked - gone from the question and the strip', async () => {
+    const content = ui.createCopilotContent();
+    paste(content.querySelector('.ktalk-copilot-input'), [['file', 'image/png'], ['file', 'image/png']]);
+    await settle();
+
+    strip(content)[0].querySelector('.ktalk-copilot-attachment-remove').click();
+
+    expect(state.copilotAttachments).toHaveLength(1);
+    expect(strip(content)).toHaveLength(1);
+  });
+
+  test('images without text - sent - placeholder first, then the parts, then the question with its count', async () => {
+    const pendingAtFirstSend = [];
+    const send = connectWs(jest.fn(
+      () => pendingAtFirstSend.push(state.copilotPending.size)
+    ));
+    const content = ui.createCopilotContent();
+    paste(content.querySelector('.ktalk-copilot-input'), [['file', 'image/png']]);
+    await settle();
+
+    sendFromInput(content, '');
+    await settle();
+
+    const frames = send.mock.calls.map(
+      ([text]) => JSON.parse(text)
+    );
+    expect(pendingAtFirstSend[0]).toBe(1);
+    expect(frames.map(
+      (f) => f.type
+    )).toEqual(['copilot_chat_image_part', 'copilot_chat_message']);
+    expect(frames[1]).toMatchObject({ text: '', image_count: 1, request_id: frames[0].request_id });
+    expect(state.copilotAttachments).toEqual([]);
+    expect(strip(content)).toHaveLength(0);
+    expect(document.querySelectorAll('.copilot-msg-user .copilot-msg-images canvas')).toHaveLength(1);
+  });
+
+  test('a picture still being prepared - sent - refused, nothing sent and the question kept', async () => {
+    const send = connectWs(jest.fn());
+    globalThis.createImageBitmap = jest.fn(
+      () => new Promise(() => {})
+    );
+    const content = ui.createCopilotContent();
+    paste(content.querySelector('.ktalk-copilot-input'), [['file', 'image/png']]);
+    await settle();
+
+    sendFromInput(content, 'что здесь?');
+    await settle();
+
+    expect(send).not.toHaveBeenCalled();
+    expect(state.copilotPending.size).toBe(0);
+    expect(state.copilotAttachments).toHaveLength(1);
+    expect(content.querySelector('.ktalk-copilot-input').value).toBe('что здесь?');
+    expect(texts().at(-1)).toBe('Картинка ещё готовится: отправьте вопрос через секунду.');
+  });
+
+  test('the connection closing after the first part - sent - the placeholder fails and no question goes', async () => {
+    const send = connectWs(jest.fn(
+      () => {
+        state.wsConnection.readyState = WebSocket.CLOSED;
+      }
+    ));
+    const content = ui.createCopilotContent();
+    paste(content.querySelector('.ktalk-copilot-input'), [['file', 'image/png']]);
+    await settle();
+
+    sendFromInput(content, 'что здесь?');
+    await settle();
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(state.copilotPending.size).toBe(0);
+    expect(texts().at(-1)).toBe('Картинки не отправлены: соединение с Recog прервано.');
+  });
+
+  test('an agent state primer saying chat_images - received - images may be pasted', () => {
+    state.copilotChatImages = false;
+
+    ui.handleCopilotStatus({ type: 'copilot_status', status: 'agent_state', agent_state: 'online', chat_images: true });
+
+    expect(state.copilotChatImages).toBe(true);
+  });
+
+  test('an agent state without chat_images - received - images may no longer be pasted', () => {
+    state.copilotChatImages = true;
+
+    ui.handleCopilotStatus({ type: 'copilot_status', status: 'agent_state', agent_state: 'online' });
+
+    expect(state.copilotChatImages).toBe(false);
+  });
+});
