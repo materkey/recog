@@ -12,6 +12,7 @@ use recog_bridge::hooks::{
     GoldenTap, IdentitySource, IncrementGenerator, LiveEvents, MeetingCapture, PcmChunk as BridgePcmChunk, PolicySource,
 };
 use recog_bridge::{Bridge, BridgeConfig};
+use recog_core::meeting_context::ScreenStore;
 use recog_core::meeting_storage::{GeneratedTitle, MeetingStorage, StorageOptions, TitleGenerator, TitleRequest};
 use recog_core::pyjson::{Map, Value};
 
@@ -397,13 +398,16 @@ fn main_loop(live: &Live) -> Result<(), String> {
     Ok(())
 }
 
-/// The hourly retention pass over the recorded audio.
+/// The hourly retention pass over the recorded audio, and over the screen share frames
+/// `recog context screenshot` gave an agent's chat, so other people's screens do not
+/// wait for the next screenshot to be removed.
 fn cleanup_old_audio(live: &Live) {
     if let Some(storage) = live.storage()
         && let Err(e) = storage.cleanup_old_audio(24.0)
     {
         live.env.log.line(&format!("Warning: audio cleanup failed: {e}"));
     }
+    ScreenStore::new(&live.env.data_dir).remove_old();
 }
 
 /// One iteration's work on the captures: broken devices reopened, a chunk of each

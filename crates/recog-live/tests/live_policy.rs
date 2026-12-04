@@ -582,6 +582,39 @@ fn an_hour_in_the_main_loop_running_the_session_deletes_audio_past_retention() {
 }
 
 #[test]
+fn an_hour_in_the_main_loop_running_the_session_deletes_screen_snapshots_older_than_a_day() {
+    // given: a session running with no bridge
+    let r = rig(RigOptions::default());
+    let mut config = session_config();
+    config.storage = recog_core::meeting_storage::StorageOptions::new(r.dir.path());
+    config.storage.log = Arc::new(|_, _| {});
+    let live = r.live.clone();
+    let session = std::thread::spawn(move || session::run(&live, config));
+    assert!(r.clock.wait_until(0.5, std::time::Duration::from_secs(30)), "the main loop did not start");
+    // a frame the agent's chat was given two days ago, and one given now
+    let screens = r.data_dir().join("context").join("screens");
+    std::fs::create_dir_all(&screens).unwrap();
+    let old = screens.join(format!("screen-{}.png", "0".repeat(32)));
+    let fresh = screens.join(format!("screen-{}.png", "1".repeat(32)));
+    std::fs::write(&old, b"old").unwrap();
+    std::fs::write(&fresh, b"fresh").unwrap();
+    let two_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+    let file = std::fs::File::options().write(true).open(&old).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(two_days_ago)).unwrap();
+    // when
+    r.clock.advance(recog_live::live::AUDIO_CLEANUP_INTERVAL_S);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while old.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    r.live.set_running(false);
+    session.join().unwrap().unwrap();
+    // then
+    assert!(!old.exists());
+    assert!(fresh.exists());
+}
+
+#[test]
 fn unusable_ai_settings_lock_when_the_session_starts_then_the_main_loop_runs_and_the_failure_is_logged() {
     // given: the settings lock is a directory, so the AI functions level cannot be settled
     let r = rig(RigOptions::default());

@@ -51,12 +51,14 @@ pub struct MeetingsArgs {
     pub refresh_cache: bool,
 }
 
-/// `recog context attach | read <cursor> | detach <cursor>`.
+/// `recog context attach | read <cursor> | detach <cursor> | screenshot [<cursor>]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextArgs {
     Attach,
     Read(String),
     Detach(String),
+    /// A frame of each screen share of the call, of the cursor's call when given.
+    Screenshot(Option<String>),
 }
 
 /// `recog replay`'s arguments.
@@ -150,7 +152,7 @@ const MEETINGS_USAGE: &str = "usage: recog meetings [-h] [--json] [--refresh-cac
 
 const REPLAY_USAGE: &str = "usage: recog replay [-h] [--profile PROFILE] [--tail TAIL] session out";
 
-pub const CONTEXT_USAGE: &str = "usage: recog context [-h] {attach,read,detach} [cursor]";
+pub const CONTEXT_USAGE: &str = "usage: recog context [-h] {attach,read,detach,screenshot} [cursor]";
 
 #[must_use]
 pub fn main_help() -> String {
@@ -243,9 +245,12 @@ fn context_help() -> String {
 Подключить текущий звонок к чату агента
 
 positional arguments:
-  {{attach,read,detach}}  attach — подключить чат к текущей конференции; read —
+  {{attach,read,detach,screenshot}}
+                        attach — подключить чат к текущей конференции; read —
                         новые реплики по курсору до конца звонка; detach —
-                        отключить курсор
+                        отключить курсор; screenshot — по кадру каждой
+                        демонстрации экрана других участников (с курсором — в
+                        его звонке)
   cursor                курсор, который напечатала attach
 
 options:
@@ -571,10 +576,14 @@ fn context_action(action: &str, rest: &[String]) -> Result<(ContextArgs, usize),
         "attach" => Ok((ContextArgs::Attach, 0)),
         "read" => Ok((ContextArgs::Read(cursor()?), 1)),
         "detach" => Ok((ContextArgs::Detach(cursor()?), 1)),
+        "screenshot" => Ok((ContextArgs::Screenshot(rest.first().cloned()), rest.len().min(1))),
         other => Err(error(
             CONTEXT_USAGE,
             "recog context",
-            &format!("argument action: invalid choice: {} (choose from 'attach', 'read', 'detach')", py_repr(other)),
+            &format!(
+                "argument action: invalid choice: {} (choose from 'attach', 'read', 'detach', 'screenshot')",
+                py_repr(other)
+            ),
         )),
     }
 }
@@ -819,6 +828,17 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_with_or_without_a_cursor_when_parsed_then_the_cursor_optional() {
+        assert_eq!(parse(&args("context screenshot"), "Me").unwrap(), Command::Context(ContextArgs::Screenshot(None)));
+        assert_eq!(
+            parse(&args("context screenshot 0123456789abcdef"), "Me").unwrap(),
+            Command::Context(ContextArgs::Screenshot(Some("0123456789abcdef".into())))
+        );
+        assert!(context_help().contains("screenshot"));
+        assert!(CONTEXT_USAGE.contains("{attach,read,detach,screenshot}"));
+    }
+
+    #[test]
     fn read_without_cursor_when_parsed_then_status_2() {
         let err = parse(&args("context read"), "Me").unwrap_err();
         assert_eq!(
@@ -833,11 +853,9 @@ mod tests {
         let none = parse(&args("context"), "Me").unwrap_err();
         let extra = parse(&args("context read a b"), "Me").unwrap_err();
         let help = parse(&args("context --help"), "Me").unwrap_err();
-        assert!(
-            unknown
-                .stderr
-                .contains("argument action: invalid choice: 'bogus' (choose from 'attach', 'read', 'detach')")
-        );
+        assert!(unknown.stderr.contains(
+            "argument action: invalid choice: 'bogus' (choose from 'attach', 'read', 'detach', 'screenshot')"
+        ));
         assert!(none.stderr.contains("the following arguments are required: action"));
         assert_eq!(extra.stderr, format!("{MAIN_USAGE}\nrecog: error: unrecognized arguments: b\n"));
         assert_eq!((help.code, help.stdout.starts_with(CONTEXT_USAGE)), (0, true));

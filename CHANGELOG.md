@@ -11,6 +11,19 @@ reasoning.
 
 ### Changed
 
+- **`recog context screenshot` shows an agent's chat what the others share.**
+  During a KTalk call, in Chrome or in the desktop client,
+  `recog context screenshot` asks the call's tab, through the bridge, for one
+  fresh frame of each screen share of the other participants and prints who
+  shares and where the frame was saved; given the cursor of
+  `recog context attach`, it answers only while that cursor's call goes on. It
+  follows the AI functions level and refuses while Privacy is on: names and
+  faces in a frame cannot be replaced by aliases. Frames are kept under
+  `<data dir>/context/screens/` for a day, never in the meeting archive. After
+  `git pull`: `cargo setup`, Reload the extension in `chrome://extensions`, for
+  the desktop client run `bin/recog desktop enable --app …` again and restart
+  KTalk, then, outside a call, `recog service restart`. Until the restart the
+  command answers that the Recog service is older than the command.
 - **Quiet speech into the microphone is no longer dropped.** A 3 s chunk of the
   microphone or of system audio used to be transcribed only when it was loud as
   a whole (RMS 0.005), so a quiet voice, or a phrase that filled only part of a

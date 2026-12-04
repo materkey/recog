@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use super::*;
+use crate::image_parts::Format;
 use crate::meeting_storage::{MeetingStorage, NewSegment, SessionMode, StorageOptions};
 
 const ROOM: &str = "https://example.ktalk.ru/room-1";
@@ -249,4 +250,154 @@ fn a_context_path_that_is_a_file_when_attaching_then_io_error_names_it() {
 
     let Err(error @ ContextError::Io(_)) = attached else { panic!("{attached:?}") };
     assert!(error.to_string().starts_with(&context.display().to_string()), "{error}");
+}
+
+#[test]
+fn a_cursor_in_its_call_when_peeked_then_live_and_the_cursor_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = in_call(dir.path());
+    let cursor = attach(dir.path(), &storage);
+    say(&storage, "после подключения");
+    let before = fs::read_to_string(cursor_file(dir.path(), &cursor)).unwrap();
+
+    let peek = ContextStore::new(dir.path()).peek(&cursor).unwrap();
+
+    assert_eq!(peek, Peek { meeting_id: storage.current_meeting_id().unwrap(), live: true });
+    assert_eq!(fs::read_to_string(cursor_file(dir.path(), &cursor)).unwrap(), before);
+    assert_eq!(texts(&read(dir.path(), &cursor).unwrap()), ["после подключения"]);
+}
+
+#[test]
+fn a_call_left_and_rejoined_when_its_old_cursor_is_peeked_then_over_and_the_cursor_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = in_call(dir.path());
+    let meeting_id = storage.current_meeting_id().unwrap();
+    let cursor = attach(dir.path(), &storage);
+    say(&storage, "до выхода");
+    storage.on_ktalk_leave("meeting_leave").unwrap();
+    storage.on_meeting_join(ROOM, Some("Room"), "ktalk").unwrap();
+    assert_eq!(storage.current_meeting_id().as_deref(), Some(meeting_id.as_str()));
+
+    let peek = ContextStore::new(dir.path()).peek(&cursor).unwrap();
+
+    assert!(!peek.live);
+    assert!(cursor_file(dir.path(), &cursor).exists());
+}
+
+#[test]
+fn an_unknown_cursor_or_a_deleted_meeting_when_peeked_then_refused_and_the_cursor_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = in_call(dir.path());
+    let cursor = attach(dir.path(), &storage);
+    let meeting_id = storage.current_meeting_id().unwrap();
+    fs::remove_dir_all(storage.find_meeting_path(&meeting_id).unwrap()).unwrap();
+
+    let unknown = ContextStore::new(dir.path()).peek("0123456789abcdef");
+    let gone = ContextStore::new(dir.path()).peek(&cursor);
+
+    assert!(matches!(unknown, Err(ContextError::UnknownCursor(_))), "{unknown:?}");
+    assert_eq!(gone, Err(ContextError::MeetingGone(meeting_id)));
+    assert!(cursor_file(dir.path(), &cursor).exists());
+}
+
+fn set_age(path: &Path, age: Duration) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(SystemTime::now() - age))
+        .unwrap();
+}
+
+#[test]
+fn a_saved_screen_when_written_then_a_private_file_in_a_private_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let screens = ScreenStore::new(dir.path());
+
+    let png = screens.save(Format::Png, b"pixels").unwrap();
+    let jpg = screens.save(Format::Jpeg, b"more").unwrap();
+
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(png.parent(), Some(dir.path().join("context").join("screens").as_path()));
+    assert!(png.is_absolute());
+    assert_eq!((png.extension().unwrap(), jpg.extension().unwrap()), ("png".as_ref(), "jpg".as_ref()));
+    assert_ne!(png, jpg);
+    assert_eq!(fs::read(&png).unwrap(), b"pixels");
+    assert_eq!((mode(&png), mode(png.parent().unwrap())), (0o600, 0o700));
+    assert_eq!(fs::read_dir(png.parent().unwrap()).unwrap().count(), 2);
+}
+
+#[test]
+fn screens_and_a_left_temp_file_older_than_a_day_when_cleaned_then_only_they_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let screens = ScreenStore::new(dir.path());
+    let old = screens.save(Format::Png, b"old").unwrap();
+    let fresh = screens.save(Format::Png, b"fresh").unwrap();
+    let temp = old.parent().unwrap().join(format!(".{}.tmp", "a".repeat(32)));
+    fs::write(&temp, "").unwrap();
+    for path in [&old, &temp] {
+        set_age(path, SCREEN_RETENTION + Duration::from_secs(60));
+    }
+
+    let removed = screens.remove_old();
+
+    assert_eq!(removed, 2);
+    assert!(!old.exists() && !temp.exists());
+    assert!(fresh.exists());
+}
+
+#[test]
+fn old_files_of_other_names_in_the_screens_directory_when_cleaned_then_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let screens = ScreenStore::new(dir.path());
+    let saved = screens.save(Format::Png, b"old").unwrap();
+    let others: Vec<_> = ["holiday.png", "screen-notes.txt", "screen-1.png"]
+        .iter()
+        .map(|name| saved.parent().unwrap().join(name))
+        .collect();
+    for path in others.iter().chain([&saved]) {
+        fs::write(path, "x").unwrap();
+        set_age(path, SCREEN_RETENTION + Duration::from_secs(60));
+    }
+
+    assert_eq!(screens.remove_old(), 1);
+
+    assert!(!saved.exists());
+    assert!(others.iter().all(|path| path.exists()));
+}
+
+#[test]
+fn a_screens_directory_that_is_a_link_elsewhere_when_cleaned_then_nothing_there_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let theirs = elsewhere.path().join(format!("screen-{}.png", "0".repeat(32)));
+    fs::write(&theirs, "x").unwrap();
+    set_age(&theirs, SCREEN_RETENTION + Duration::from_secs(60));
+    fs::create_dir(dir.path().join("context")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("context").join("screens")).unwrap();
+
+    assert_eq!(ScreenStore::new(dir.path()).remove_old(), 0);
+
+    assert!(theirs.exists());
+}
+
+#[test]
+fn a_screens_directory_that_is_a_link_elsewhere_when_a_frame_is_saved_then_refused_and_nothing_written_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("context")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("context").join("screens")).unwrap();
+
+    let saved = ScreenStore::new(dir.path()).save(Format::Png, b"pixels");
+
+    assert!(saved.is_err(), "{saved:?}");
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn no_screens_directory_when_cleaned_then_nothing_happens() {
+    let dir = tempfile::tempdir().unwrap();
+
+    assert_eq!(ScreenStore::new(dir.path()).remove_old(), 0);
+    assert!(!dir.path().join("context").exists());
 }

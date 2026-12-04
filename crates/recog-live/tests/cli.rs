@@ -25,6 +25,9 @@ use recog_live::cli::meetings;
 struct Sandbox {
     dir: tempfile::TempDir,
     recog: PathBuf,
+    /// The bridge the binary asks: by default a port nothing listens on, never the
+    /// service running on the machine.
+    bridge: String,
 }
 
 impl Sandbox {
@@ -36,7 +39,9 @@ impl Sandbox {
         std::fs::write(dir.path().join("repo/crates/recog-live/Cargo.toml"), "").unwrap();
         let recog = dir.path().join("repo/bin/recog");
         common::place_recog(&recog);
-        Self { dir, recog }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bridge = format!("ws://{}", listener.local_addr().unwrap());
+        Self { dir, recog, bridge }
     }
 
     fn path(&self, sub: &str) -> PathBuf {
@@ -68,6 +73,7 @@ impl Sandbox {
             .env("PATH", format!("{}:/usr/bin:/bin", self.path("bin").display()))
             .env("RECOG_CONFIG_FILE", self.path("none.toml"))
             .env("RECOG_DATA_DIR", self.data())
+            .env("RECOG_BRIDGE_WS_URL", &self.bridge)
             .env("MIC_SPEAKER_NAME", "Me")
             .env("TZ", "UTC")
             .current_dir(self.path("home"))
@@ -217,6 +223,25 @@ fn a_conference_when_context_attached_and_read_through_the_binary_then_the_row_a
     assert!(read.starts_with("status: live\n"), "{read}");
     assert!(read.contains("] Alice: после подключения\n"), "{read}");
     assert!(missing.contains("the following arguments are required: cursor"), "{missing}");
+}
+
+#[test]
+fn a_conference_when_a_screenshot_asked_through_the_binary_then_the_installed_bridge_asked() {
+    // given: a bridge address that accepts the connection and drops it
+    let mut sandbox = Sandbox::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    sandbox.bridge = format!("ws://{}", listener.local_addr().unwrap());
+    let accepted = std::thread::spawn(move || listener.accept().is_ok());
+    let storage = storage(&sandbox.data());
+    AiSettingsStore::new(sandbox.data(), None).write_access(Access::Manual, None).unwrap();
+    storage.start_session(&SessionMode { ktalk: true, ..SessionMode::default() }).unwrap();
+    storage.on_meeting_join("https://example.ktalk.ru/room-1", Some("Room"), "ktalk").unwrap();
+    // when
+    let (out, err, code) = sandbox.run(&["context", "screenshot"]);
+    // then
+    assert!(accepted.join().unwrap());
+    assert_eq!((out.as_str(), code), ("", 1));
+    assert!(err.starts_with("Не удалось связаться со службой Recog"), "{err}");
 }
 
 #[test]

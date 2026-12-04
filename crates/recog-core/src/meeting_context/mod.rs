@@ -5,6 +5,8 @@
 
 mod scan;
 pub use scan::*;
+mod screens;
+pub use screens::*;
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -35,6 +37,14 @@ pub struct Batch {
     pub stopped: Option<String>,
     pub reopened: bool,
     pub aliases: Map,
+}
+
+/// What a cursor's call is now, without reading it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peek {
+    pub meeting_id: String,
+    /// The call goes on ([`call_going_on`]).
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +210,21 @@ impl ContextStore {
             self.save(cursor, &kept)?;
         }
         Ok(Batch::of(meeting_id, cursor, scan, ended_at, aliases))
+    }
+
+    /// The cursor's meeting and whether its call goes on; the cursor is neither moved
+    /// nor removed, so the chat still reads the rest of its call.
+    ///
+    /// # Errors
+    /// The cursor is unknown, its meeting is gone, or a file cannot be read.
+    pub fn peek(&self, cursor: &str) -> Result<Peek, ContextError> {
+        let Cursor { meeting_id, position, .. } = self.load(cursor)?;
+        let meeting = self.meetings.join(&meeting_id);
+        let Some(ended_at) = ended_at(&meeting)? else {
+            return Err(ContextError::MeetingGone(meeting_id));
+        };
+        let live = call_going_on(&transcript_rows(&meeting)?, ended_at.is_some(), position.start);
+        Ok(Peek { meeting_id, live })
     }
 
     /// Removes the cursor.

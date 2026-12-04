@@ -193,6 +193,15 @@ fn close_at(rows: &[Option<Value>], index: usize, ended: bool) -> Close {
     Close { over: ended || reopened, reopened, stopped: ts_of(rows, index) }
 }
 
+/// Whether the call a cursor attached to at `start` still goes on: no `session_pause`
+/// or `session_resume` written since and the meeting not `ended`. Stricter than
+/// [`scan`], which still delivers what was said before such a row: a screenshot needs
+/// the call itself, not its unread tail.
+#[must_use]
+pub fn call_going_on(rows: &[Option<Value>], ended: bool, start: usize) -> bool {
+    !ended && boundary_of(rows, start).is_none()
+}
+
 /// Reads one page of the call a cursor follows. `ended` is whether the meeting's meta,
 /// read before the transcript, has `ended_at`. The call's rows end at the first
 /// `session_pause` or `session_resume` at or after `start` (that row excluded) or, with
@@ -260,6 +269,24 @@ mod tests {
 
     fn ts(rows: &[Option<Value>], index: usize) -> Option<String> {
         rows[index].as_ref().and_then(|r| r.get("ts")).and_then(Value::as_str).map(str::to_owned)
+    }
+
+    #[test]
+    fn rows_after_attach_without_markers_in_an_open_meeting_when_checked_then_the_call_goes_on() {
+        let rows = [marker(1, "session_pause"), marker(2, "session_resume"), row(3, "A", "a"), row(4, "B", "b")];
+
+        assert!(call_going_on(&rows, false, 2));
+    }
+
+    #[test]
+    fn a_pause_or_a_resume_after_attach_or_an_ended_meeting_when_checked_then_the_call_is_over() {
+        let paused = [row(1, "A", "a"), marker(2, "session_pause")];
+        let resumed = [row(1, "A", "a"), marker(2, "session_pause"), marker(3, "session_resume"), row(4, "B", "b")];
+        let rows = [row(1, "A", "a")];
+
+        assert!(!call_going_on(&paused, false, 1));
+        assert!(!call_going_on(&resumed, false, 1));
+        assert!(!call_going_on(&rows, true, 1));
     }
 
     #[test]

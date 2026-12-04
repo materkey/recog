@@ -40,7 +40,7 @@ const MAX_PENDING: usize = 4;
 /// The base64 text of one part.
 const PART_TEXT: usize = PART_BYTES.div_ceil(3) * 4;
 /// Shares an answer may list.
-const MAX_SHARES: usize = 32;
+pub const MAX_SHARES: usize = 32;
 /// Characters kept of a text field of an answer.
 const MAX_TEXT: usize = 200;
 /// How long the id of an ended request stays refused: longer than the owner can take

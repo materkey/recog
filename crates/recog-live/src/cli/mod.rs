@@ -9,6 +9,7 @@ pub mod meetings;
 mod release_update;
 mod services;
 mod setup;
+pub mod snapshot_client;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -321,7 +322,10 @@ fn run_meetings(args: &args::MeetingsArgs, config: &InstallConfig, environ: &Env
 
 fn run_context(args: &args::ContextArgs, config: &InstallConfig, environ: &Environ, repo_root: &Path) -> i32 {
     match open_storage(config, environ, repo_root) {
-        Ok((data_dir, storage)) => emit(&context::run(&storage, &data_dir, args, &recog_core::time::SystemClock)),
+        Ok((data_dir, storage)) => {
+            let bridge = snapshot_client::BridgeTarget::installed(config);
+            emit(&context::run(&storage, &data_dir, args, &recog_core::time::SystemClock, &bridge))
+        }
         Err(e) => {
             eprintln!("{e}");
             1
