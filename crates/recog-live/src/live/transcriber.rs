@@ -10,6 +10,7 @@
 //! (`state` = `_state_lock`, `wav` = `_wav_lock`, `capture_lock` = `_capture_lock`),
 //! never held across a call into the bridge's lock-taking code from the bridge's side.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -27,12 +28,12 @@ use crate::clock::SharedClock;
 use crate::config::{
     LAST_SPEAKER_TTL, MAX_SEGMENT_DURATION, PCM_REFINE_WINDOW_S, PCM_SILENCE_WATCHDOG_S, PCM_WAV_ANCHOR_MAX_AGE_MS,
     RETROACTIVE_MAX_SECONDS, RETROACTIVE_MAX_SEGMENTS, SAMPLE_RATE, SILENCE_SPLIT_TIMEOUT, SPEAKER_TURN_GAP,
-    VAD_RMS_THRESHOLD,
 };
 use crate::golden::{AsrOutput, Audio, GoldenRecorder};
 use crate::live::capture_refine::CaptureRefine;
-use crate::live::parts::{Conference, LiveAsr, LiveCapture};
-use crate::live::text::{deduplicate, last_words, pcm_is_silent, rms_f32};
+use crate::live::parts::{Conference, LiveAsr, LiveCapture, SpeechDetector};
+use crate::live::speech::SpeechMap;
+use crate::live::text::{deduplicate, last_words, pcm_is_silent};
 use crate::live::{SILENCE_CHECK_INTERVAL_S, SYSTEM_AUDIO_SPEAKER};
 use crate::log::Logger;
 use crate::per_speaker::{BatchedChunk, PerSpeakerIngest};
@@ -203,6 +204,7 @@ pub struct Live {
     mic_capture: Option<Arc<dyn LiveCapture>>,
     system_capture: Option<Arc<dyn LiveCapture>>,
     asr: Arc<dyn LiveAsr>,
+    speech: Arc<dyn SpeechDetector>,
     profile_store: UserProfileStore,
     identity: Mutex<Value>,
     mic_speaker_name: Mutex<String>,
@@ -234,6 +236,7 @@ impl Live {
         opts: LiveOptions,
         env: LiveEnv,
         asr: Arc<dyn LiveAsr>,
+        speech: Arc<dyn SpeechDetector>,
         mic_capture: Option<Arc<dyn LiveCapture>>,
         system_capture: Option<Arc<dyn LiveCapture>>,
     ) -> Result<Arc<Self>, String> {
@@ -255,6 +258,7 @@ impl Live {
             mic_capture,
             system_capture,
             asr,
+            speech,
             profile_store,
             identity: Mutex::new(identity),
             mic_speaker_name: Mutex::new(name),
@@ -1170,7 +1174,7 @@ impl Live {
         if let Some(next) = audio
             && let Some(stream) = self.capture_stream(&mut st, track, &storage, next.epoch)
         {
-            self.append_capture_audio(stream, track, &next.chunk, muted, &storage, row)
+            self.append_capture_audio(stream, track, next, muted, &storage, row)
         } else {
             Ok(append_capture_row(&storage, row, false)?.unwrap_or(0))
         }
@@ -1180,18 +1184,19 @@ impl Live {
         &self,
         stream: &mut CaptureRefine,
         track: CaptureTrack,
-        samples: &[f32],
+        next: &NextChunk,
         muted: bool,
         storage: &MeetingStorage,
         row: Option<NewSegment>,
     ) -> Result<i64, String> {
-        let new = stream.new_samples(samples);
-        if stream.would_clip_row(new.len()) {
+        let new = stream.new_samples(&next.chunk).len();
+        if stream.would_clip_row(new) {
             self.offer_capture_window(stream, track, true);
         }
-        let fits = stream.row_fits(new.len());
+        let fits = stream.row_fits(new);
         let id = append_capture_row(storage, row, fits)?;
-        stream.append(new, muted, id, fits);
+        let heard = |samples| self.speech_of(next).heard_in(samples);
+        stream.append(&next.chunk, muted, &heard, id, fits);
         self.offer_capture_window(stream, track, false);
         Ok(id.unwrap_or(0))
     }
@@ -1544,14 +1549,18 @@ impl Live {
     }
 
     fn process_audio_chunk(&self, is_mic: bool, next: &NextChunk, chunk_gen: i64) -> Result<(), String> {
-        let rms = rms_f32(&next.chunk);
         let ingest = self.ingest();
-        if !self.write_chunk_audio(is_mic, next, rms, ingest.as_ref(), chunk_gen)? {
+        if !self.write_chunk_audio(is_mic, next, ingest.as_ref(), chunk_gen)? {
             return Ok(());
         }
         let gate = self.pcm_transport_gate(is_mic, ingest.as_ref())?;
         let Some(route) = self.chunk_route(is_mic, gate, chunk_gen) else { return Ok(()) };
-        self.recognize_capture(route, next, chunk_gen, rms)
+        self.recognize_capture(route, next, chunk_gen)
+    }
+
+    /// The chunk's speech frames, asked of the detector the first time they are needed.
+    fn speech_of<'a>(&self, next: &'a NextChunk) -> &'a SpeechMap {
+        next.speech.get_or_init(|| self.speech.speech(&next.chunk))
     }
 
     fn chunk_route(&self, is_mic: bool, mixed: Option<bool>, generation: i64) -> Option<ChunkRoute> {
@@ -1570,13 +1579,13 @@ impl Live {
         mixed.map(ChunkRoute::ConferenceMix)
     }
 
-    fn recognize_capture(&self, route: ChunkRoute, next: &NextChunk, chunk_gen: i64, rms: f64) -> Result<(), String> {
+    fn recognize_capture(&self, route: ChunkRoute, next: &NextChunk, chunk_gen: i64) -> Result<(), String> {
         let is_mic = route == ChunkRoute::Capture(CaptureTrack::Microphone);
         let muted = is_mic && self.conference().is_some_and(|c| c.is_local_mic_muted());
         if !self.is_current_recording(chunk_gen) {
             return Ok(());
         }
-        if muted || rms < VAD_RMS_THRESHOLD {
+        if muted || !self.speech_of(next).is_speech() {
             return self.capture_without_row(route, next, muted, chunk_gen);
         }
         match self.chunk_text(is_mic, next, chunk_gen) {
@@ -1611,7 +1620,7 @@ impl Live {
     fn next_chunk(&self, capture: &Arc<dyn LiveCapture>, is_mic: bool, chunk_gen: i64) -> Option<NextChunk> {
         let retry = lock(&self.state).source(is_mic).pending_chunk.take().filter(|(_, _, g, _)| *g == chunk_gen);
         if let Some((chunk, start_ts, _, epoch)) = retry {
-            return Some(NextChunk { chunk, start_ts, epoch, is_retry: true });
+            return Some(NextChunk::new(chunk, start_ts, epoch, true));
         }
         let (chunk, start_ts) = capture.get_chunk(self.opts.chunk_duration)?;
         if chunk.len() < 1000 {
@@ -1620,28 +1629,27 @@ impl Live {
         if let Some(golden) = self.golden_now() {
             golden.capture(if is_mic { "mic" } else { "system" }, Audio::F32(&chunk), start_ts);
         }
-        Some(NextChunk { chunk, start_ts, epoch: capture.chunk_epoch(), is_retry: false })
+        Some(NextChunk::new(chunk, start_ts, capture.chunk_epoch(), false))
     }
 
-    /// The chunk into its WAV (unless it is a retry, or silent while the system audio
-    /// is not the PCM path's timeline), its offset kept for the segment; false when the
-    /// recording changed meanwhile.
+    /// The chunk into its WAV (unless it is a retry, or without speech while the system
+    /// audio is not the PCM path's timeline), its offset kept for the segment; false
+    /// when the recording changed meanwhile.
     fn write_chunk_audio(
         &self,
         is_mic: bool,
         next: &NextChunk,
-        rms: f64,
         ingest: Option<&Arc<PerSpeakerIngest>>,
         chunk_gen: i64,
     ) -> Result<bool, String> {
-        let skip_wav_write = rms < VAD_RMS_THRESHOLD && !pcm_primary(is_mic, ingest);
+        // A retried chunk is in the WAV already (with its offset and anchor); one
+        // without speech makes no segment, so nothing reads its offset. The PCM path's
+        // timeline is written whole, without asking the detector.
+        let write = !next.is_retry && (pcm_primary(is_mic, ingest) || self.speech_of(next).is_speech());
         let mut wav = lock(&self.wav);
         if !self.is_current_recording(chunk_gen) {
             return Ok(false);
         }
-        // A retried chunk is in the WAV already (with its offset and anchor); a
-        // silent one makes no segment, so nothing reads its offset.
-        let write = !(next.is_retry || skip_wav_write);
         let offset = if write { write_wav(&mut wav, is_mic, next)? } else { None };
         if let Some(offset) = offset {
             lock(&self.state).source(is_mic).audio_offset = offset;
@@ -2230,6 +2238,14 @@ struct NextChunk {
     epoch: u64,
     /// The chunk ASR could not serve before: already in the WAV.
     is_retry: bool,
+    /// Its speech frames once something asked (`Live::speech_of`).
+    speech: OnceCell<SpeechMap>,
+}
+
+impl NextChunk {
+    fn new(chunk: Vec<f32>, start_ts: f64, epoch: u64, is_retry: bool) -> Self {
+        Self { chunk, start_ts, epoch, is_retry, speech: OnceCell::new() }
+    }
 }
 
 /// Whether the per-speaker PCM is the system audio's path, so its WAV must keep a

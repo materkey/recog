@@ -25,6 +25,7 @@ use crate::live::build::{CaptureSettings, MicChoice, build_asr, build_captures};
 use crate::live::devices::{self, DeviceInfo};
 use crate::live::replay::{ReplaySettings, replay};
 use crate::live::session::{self, AiTitles, SessionConfig, ai_increments, stop_on_interrupt};
+use crate::live::speech::SileroSpeech;
 use crate::live::text::normalize_system_audio;
 use crate::live::transcriber::{Live, LiveEnv, LiveOptions, stdout_out};
 use crate::live::{NO_MIC, NO_SYSTEM_AUDIO};
@@ -280,7 +281,8 @@ fn live_command(args: &LiveArgs, config: &InstallConfig, environ: &Environ, repo
         log,
         out: stdout_out(),
     };
-    let live = Live::new(live_options(args, audio), env, asr, mic_capture, system_capture)?;
+    let speech = SileroSpeech::load()?;
+    let live = Live::new(live_options(args, audio), env, asr, speech, mic_capture, system_capture)?;
     let session_config = live_session_config(config, environ, repo_root, &data_dir, legacy);
     stop_on_interrupt(&live);
     session::run(&live, session_config)
@@ -328,6 +330,13 @@ fn run_context(args: &args::ContextArgs, config: &InstallConfig, environ: &Envir
 }
 
 fn run_replay(args: &ReplayArgs, config: &InstallConfig, environ: &Environ) -> i32 {
+    let speech = match SileroSpeech::load() {
+        Ok(speech) => speech,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
     let settings = ReplaySettings {
         config: config.clone(),
         legacy_mic_name: legacy_mic_name(environ),
@@ -338,6 +347,7 @@ fn run_replay(args: &ReplayArgs, config: &InstallConfig, environ: &Environ) -> i
         log: Logger::stderr(),
         out: stdout_out(),
         policy: None,
+        speech,
     };
     match replay(Path::new(&args.session), Path::new(&args.out), settings) {
         Ok(summary) => {

@@ -9,10 +9,11 @@ pub mod devices;
 pub mod parts;
 pub mod replay;
 pub mod session;
+pub mod speech;
 pub mod text;
 pub mod transcriber;
 
-pub use parts::{Conference, LiveAsr, LiveCapture};
+pub use parts::{Conference, LiveAsr, LiveCapture, SpeechDetector};
 pub use transcriber::{Live, LiveEnv, LiveOptions, Out, RecentSegment, SourceState};
 
 /// How often the main loop deletes meeting audio older than 24 h (seconds).

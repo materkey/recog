@@ -9,6 +9,7 @@ use recog_bridge::{Bridge, RefineUpdate, TranscriptLine};
 
 use crate::asr::{AsrError, Clip, FallbackAsr, Transcription, WavoAsr};
 use crate::capture::{SubprocessCapture, SystemCapture};
+use crate::live::speech::SpeechMap;
 
 /// A microphone or system-audio capture as the loop uses it.
 pub trait LiveCapture: Send + Sync {
@@ -202,6 +203,12 @@ impl LiveAsr for FallbackAsr {
     ) -> Result<Transcription, AsrError> {
         FallbackAsr::transcribe_with_timestamps(self, pcm, should_abort)
     }
+}
+
+/// Which frames of a captured chunk hold speech: Silero VAD in the service
+/// (`speech::SileroSpeech`), loudness or a fixed answer in tests.
+pub trait SpeechDetector: Send + Sync {
+    fn speech(&self, chunk: &[f32]) -> SpeechMap;
 }
 
 /// What the loop asks of the conference bridge and sends it (the methods of

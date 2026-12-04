@@ -31,7 +31,7 @@ use recog_core::pyjson::{self, Map, Value};
 use crate::asr::{AsrError, Transcription, Word};
 use crate::clock::SharedClock;
 use crate::golden::{Audio, AudioData, Event, audio_key, read_session};
-use crate::live::parts::{LiveAsr, LiveCapture};
+use crate::live::parts::{LiveAsr, LiveCapture, SpeechDetector};
 use crate::live::session::{self, SessionConfig};
 use crate::live::transcriber::{Live, LiveEnv, LiveOptions, Out};
 use crate::log::Logger;
@@ -249,6 +249,8 @@ pub struct ReplaySettings {
     pub out: Out,
     /// The Copilot policy; None reads the replay's own data directory.
     pub policy: Option<Arc<dyn PolicySource>>,
+    /// Which recorded chunks hold speech (Silero VAD, as live).
+    pub speech: Arc<dyn SpeechDetector>,
 }
 
 fn free_port() -> std::io::Result<u16> {
@@ -460,6 +462,7 @@ fn replay_live(
         options,
         env,
         asr,
+        settings.speech.clone(),
         Some(mic.clone() as Arc<dyn LiveCapture>),
         Some(system.clone() as Arc<dyn LiveCapture>),
     )

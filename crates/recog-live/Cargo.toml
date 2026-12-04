@@ -33,6 +33,8 @@ nix = { version = "0.31.3", default-features = false, features = ["signal"] }
 # it around a callback that may take it again inside the ASR.
 parking_lot = "0.12.5"
 recog-core = { path = "../recog-core" }
+# Which captured chunks hold speech: the live gate of `live/speech.rs`.
+silero-vad = { path = "../silero-vad" }
 speexdsp-aec = { path = "../speexdsp-aec" }
 # The real FFTs of the suppressor, the echo path detector and the inverse filter.
 realfft = "3.5.1"

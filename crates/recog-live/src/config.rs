@@ -3,7 +3,9 @@
 /// The sample rate of every capture, the PCM transport and ASR.
 pub const SAMPLE_RATE: u32 = 16_000;
 
-/// RMS below which a chunk counts as silence.
+/// RMS below which per-speaker PCM counts as silence, and a 100 ms frame of the
+/// capture-refine pauses does unless Silero heard speech in it. Microphone and system
+/// chunks are judged by Silero VAD (`live/speech.rs`).
 pub const VAD_RMS_THRESHOLD: f64 = 0.005;
 
 /// A pause longer than this (seconds) starts a new speaker turn; the refine gap trigger.

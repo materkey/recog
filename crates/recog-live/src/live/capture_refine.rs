@@ -1,4 +1,5 @@
 //! A capture's non-overlapping audio timeline and the storage rows awaiting a rewrite.
+use std::ops::Range;
 use std::path::PathBuf;
 
 use crate::capture::buffer::CAPTURE_OVERLAP_S;
@@ -41,9 +42,20 @@ impl CaptureRefine {
         samples != 0 && end - self.next_row_start_ms <= PCM_REFINE_WINDOW_S * 1000.0
     }
 
-    pub(super) fn append(&mut self, new: &[f32], muted: bool, row: Option<i64>, refinable: bool) {
-        if !new.is_empty() {
-            self.append_audio(new, muted);
+    /// The chunk's new samples into the timeline, and its row. `heard` says whether
+    /// the detector heard speech over a range of the chunk's samples; it is asked only
+    /// about a frame quieter than the loudness threshold.
+    pub(super) fn append(
+        &mut self,
+        chunk: &[f32],
+        muted: bool,
+        heard: &dyn Fn(Range<usize>) -> bool,
+        row: Option<i64>,
+        refinable: bool,
+    ) {
+        let start = chunk.len() - self.new_samples(chunk).len();
+        if start < chunk.len() {
+            self.append_audio(chunk, start, muted, heard);
         }
         let end = self.stream.audio_ms;
         if let Some(id) = row {
@@ -56,10 +68,15 @@ impl CaptureRefine {
         }
     }
 
-    fn append_audio(&mut self, new: &[f32], muted: bool) {
-        for frame in new.chunks(SAMPLE_RATE as usize / 10) {
+    /// Each 100 ms frame of `chunk[start..]` counts as speech when it is loud, or when
+    /// the detector heard speech in it.
+    fn append_audio(&mut self, chunk: &[f32], start: usize, muted: bool, heard: &dyn Fn(Range<usize>) -> bool) {
+        let new = &chunk[start..];
+        let step = SAMPLE_RATE as usize / 10;
+        for (i, frame) in new.chunks(step).enumerate() {
             let ms = duration_ms(frame.len(), SAMPLE_RATE);
-            if muted || rms_f32(frame) < VAD_RMS_THRESHOLD {
+            let at = start + i * step;
+            if muted || (rms_f32(frame) < VAD_RMS_THRESHOLD && !heard(at..at + frame.len())) {
                 self.stream.silence(ms);
             } else {
                 self.stream.speech(ms);

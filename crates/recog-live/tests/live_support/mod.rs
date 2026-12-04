@@ -13,7 +13,10 @@ use recog_core::meeting_storage::{MeetingStorage, StorageOptions};
 use recog_core::pyjson::Value;
 use recog_live::asr::{AsrError, Transcription};
 use recog_live::clock::ManualClock;
-use recog_live::live::{Conference, Live, LiveAsr, LiveCapture, LiveEnv, LiveOptions, Out};
+use recog_live::config::VAD_RMS_THRESHOLD;
+use recog_live::live::speech::SpeechMap;
+use recog_live::live::text::rms_f32;
+use recog_live::live::{Conference, Live, LiveAsr, LiveCapture, LiveEnv, LiveOptions, Out, SpeechDetector};
 use recog_live::log::{Captured, Logger};
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -85,6 +88,47 @@ impl LiveCapture for FakeCapture {
     fn reopen_if_broken(&self) -> bool {
         self.reopens.fetch_add(1, Ordering::SeqCst);
         false
+    }
+}
+
+/// A speech detector that by default keeps the old loudness gate the synthetic
+/// signals of these tests were built for: a chunk below RMS 0.005 has no speech frame,
+/// a louder one has one wherever a 100 ms frame reaches 0.005. Its frames are the
+/// 100 ms frames of the refine pauses, so a quiet one is never heard there, as before.
+/// A test can make it answer the same for every frame instead.
+#[derive(Default)]
+pub struct FakeSpeech {
+    answer: Mutex<Option<bool>>,
+    calls: AtomicUsize,
+}
+
+impl FakeSpeech {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Every frame speech (`Some(true)`), none (`Some(false)`), or loudness (`None`).
+    pub fn answer(&self, answer: Option<bool>) {
+        *lock(&self.answer) = answer;
+    }
+
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl SpeechDetector for FakeSpeech {
+    #[allow(clippy::items_after_statements)]
+    fn speech(&self, chunk: &[f32]) -> SpeechMap {
+        const FRAME: usize = 1600;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let frames = chunk.as_chunks::<FRAME>().0.iter();
+        let flags = match *lock(&self.answer) {
+            Some(answer) => vec![answer; frames.len()],
+            None if rms_f32(chunk) < VAD_RMS_THRESHOLD => vec![false; frames.len()],
+            None => frames.map(|frame| rms_f32(frame) >= VAD_RMS_THRESHOLD).collect(),
+        };
+        SpeechMap::new(FRAME, flags)
     }
 }
 
@@ -240,6 +284,7 @@ pub struct Rig {
     pub dir: tempfile::TempDir,
     pub live: Arc<Live>,
     pub asr: Arc<FakeAsr>,
+    pub speech: Arc<FakeSpeech>,
     pub mic: Option<Arc<FakeCapture>>,
     pub system: Option<Arc<FakeCapture>>,
     pub clock: ManualClock,
@@ -311,18 +356,20 @@ pub fn rig(opts: RigOptions) -> Rig {
         out,
     };
     let asr = FakeAsr::new();
+    let speech = FakeSpeech::new();
     let mic = opts.mic.then(FakeCapture::new);
     let system = opts.system.then(FakeCapture::new);
     let live = Live::new(
         opts.options,
         env,
         asr.clone(),
+        speech.clone(),
         mic.clone().map(|c| c as Arc<dyn LiveCapture>),
         system.clone().map(|c| c as Arc<dyn LiveCapture>),
     )
     .unwrap();
     live.reset_source_states();
-    Rig { dir, live, asr, mic, system, clock, stdout, stderr }
+    Rig { dir, live, asr, speech, mic, system, clock, stdout, stderr }
 }
 
 /// Speech-loud float samples (RMS well above the VAD threshold).
@@ -330,6 +377,11 @@ pub fn speech(seconds: f64) -> Vec<f32> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let n = (seconds * 16000.0) as usize;
     (0..n).map(|i| if i % 2 == 0 { 0.1 } else { -0.1 }).collect()
+}
+
+/// The `speech` wave at RMS 0.002: below the old loudness gate, as quiet speech is.
+pub fn quiet(seconds: f64) -> Vec<f32> {
+    speech(seconds).iter().map(|s| s * 0.02).collect()
 }
 
 /// Silence.

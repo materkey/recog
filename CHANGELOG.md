@@ -11,6 +11,17 @@ reasoning.
 
 ### Changed
 
+- **Quiet speech into the microphone is no longer dropped.** A 3 s chunk of the
+  microphone or of system audio used to be transcribed only when it was loud as
+  a whole (RMS 0.005), so a quiet voice, or a phrase that filled only part of a
+  chunk, lost whole sentences, while a loud breath became «Да.». Recog now asks
+  Silero VAD (built in, no download) whether the chunk holds speech: at least
+  three of its 32 ms frames must sound like a voice, however quiet. Chunks
+  without speech still get no row and are not written to the meeting's audio.
+  Speech that comes back from the speakers into the microphone can now become
+  your rows more often; `[live] echo_cancel` is what removes it. After
+  `git pull`: `cargo setup --no-extension`, then, outside a call,
+  `recog service restart`.
 - **A Copilot answer no longer shows up twice.** When the Copilot session
   answered with the id of an earlier, already answered question, that answer
   still reached the chat, and its resend with the right id showed it a second

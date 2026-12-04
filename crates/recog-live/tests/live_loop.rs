@@ -9,7 +9,7 @@ mod live_support;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use live_support::{FakeCapture, Rig, RigOptions, T0, field, rig, silence, speech, text};
+use live_support::{FakeCapture, Rig, RigOptions, T0, field, quiet, rig, silence, speech, text};
 use recog_core::pyjson::Value;
 use recog_live::asr::AsrError;
 use recog_live::live::LiveOptions;
@@ -235,6 +235,46 @@ fn a_silent_chunk_processing_neither_transcribes_nor_writes_it() {
     r.live.process_chunk(true).unwrap();
     // then
     assert_eq!(r.asr.chunk_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(r.live.wav_offsets_ms().0, Some(0));
+}
+
+fn mic_rig_saving_audio() -> Rig {
+    rig(RigOptions {
+        system: false,
+        options: LiveOptions { save_audio: true, ..LiveOptions::default() },
+        ..RigOptions::default()
+    })
+}
+
+#[test]
+fn a_quiet_microphone_chunk_the_detector_hears_as_speech_when_processed_then_transcribed_and_written() {
+    // given
+    let r = mic_rig_saving_audio();
+    r.storage();
+    r.speech.answer(Some(true));
+    r.asr.says("тихо сказал");
+    mic(&r).push(quiet(3.0), T0);
+    // when
+    r.live.process_chunk(true).unwrap();
+    // then
+    let rows = r.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(text(&rows[0], "text"), "тихо сказал");
+    assert_eq!(r.live.wav_offsets_ms().0, Some(3000));
+}
+
+#[test]
+fn a_loud_chunk_the_detector_calls_silence_when_processed_then_neither_transcribed_nor_written() {
+    // given
+    let r = mic_rig_saving_audio();
+    r.storage();
+    r.speech.answer(Some(false));
+    mic(&r).push(speech(3.0), T0);
+    // when
+    r.live.process_chunk(true).unwrap();
+    // then
+    assert_eq!(r.asr.chunk_calls.load(Ordering::SeqCst), 0);
+    assert!(r.rows().is_empty());
     assert_eq!(r.live.wav_offsets_ms().0, Some(0));
 }
 
@@ -528,9 +568,11 @@ fn nothing_to_capture_building_the_transcriber_fails() {
         log: recog_live::log::Logger::capture(clock.shared()).0,
         out: Arc::new(|_: &str| {}),
     };
-    let err = recog_live::live::Live::new(LiveOptions::default(), env, live_support::FakeAsr::new(), None, None)
-        .err()
-        .unwrap();
+    let asr = live_support::FakeAsr::new();
+    let err =
+        recog_live::live::Live::new(LiveOptions::default(), env, asr, live_support::FakeSpeech::new(), None, None)
+            .err()
+            .unwrap();
     assert!(err.starts_with("нечего захватывать"), "{err}");
 }
 
@@ -610,6 +652,49 @@ fn queued_worker(r: &Rig) -> Arc<recog_live::refine::RefineWorker> {
     ));
     r.live.set_refine_worker(Some(worker.clone()));
     worker
+}
+
+#[test]
+fn microphone_chunks_when_processed_then_the_detector_is_asked_once_each() {
+    // given: quiet speech, so the WAV, the row and the refine pauses all ask
+    let r = mic_rig_saving_audio();
+    r.storage();
+    queued_worker(&r);
+    r.speech.answer(Some(true));
+    // when
+    for (i, word) in ["раз", "два", "три"].iter().enumerate() {
+        r.asr.says(word);
+        mic(&r).push(quiet(3.0), T0 + i as f64 * 2.5);
+        r.live.process_chunk(true).unwrap();
+    }
+    // then
+    assert_eq!(r.rows().len(), 3);
+    assert_eq!(r.speech.calls(), 3);
+}
+
+#[test]
+fn two_quiet_microphone_chunks_the_detector_hears_as_speech_when_a_pause_follows_then_one_refine_covers_both_rows() {
+    // given
+    let r = mic_rig();
+    r.storage();
+    let worker = queued_worker(&r);
+    r.speech.answer(Some(true));
+    for (i, phrase) in ["тихая", "фраза"].iter().enumerate() {
+        r.asr.says(phrase);
+        mic(&r).push(quiet(3.0), T0 + i as f64 * 2.5);
+        r.live.process_chunk(true).unwrap();
+    }
+    assert!(worker.take_queued().is_none(), "refined before the pause");
+    // when
+    r.speech.answer(Some(false));
+    for start in [T0 + 5.0, T0 + 7.5] {
+        mic(&r).push(silence(3.0), start);
+        r.live.process_chunk(true).unwrap();
+    }
+    // then
+    let task = worker.take_queued().expect("one window after the pause");
+    assert_eq!(task.target.as_ref().unwrap().segments.len(), 2);
+    assert!(worker.take_queued().is_none());
 }
 
 #[test]

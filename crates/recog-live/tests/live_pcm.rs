@@ -356,6 +356,20 @@ fn healthy_pcm_processing_system_audio_skips_its_asr_but_writes_even_silence() {
 }
 
 #[test]
+fn a_system_chunk_while_pcm_is_primary_when_processed_then_written_without_asking_the_detector() {
+    // given
+    let (r, _conference) = ktalk_rig(true);
+    let ingest = ingest(&r);
+    feed_pcm(&ingest);
+    r.speech.answer(Some(false));
+    // when
+    system_chunk(&r, speech(3.0));
+    // then
+    assert_eq!(r.live.wav_offsets_ms().1, Some(3000));
+    assert_eq!(r.speech.calls(), 0);
+}
+
+#[test]
 fn no_pcm_yet_processing_system_audio_runs_the_mixed_path() {
     // given
     let (r, _conference) = ktalk_rig(false);

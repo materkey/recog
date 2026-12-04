@@ -13,10 +13,27 @@ use recog_core::install_config::InstallConfig;
 use recog_core::pyjson::{self, Map, Value};
 use recog_live::asr::{AsrError, Transcription, Word};
 use recog_live::clock::{ManualClock, SystemClock};
+use recog_live::config::VAD_RMS_THRESHOLD;
 use recog_live::golden::{Audio, Event, audio_key};
-use recog_live::live::LiveAsr;
 use recog_live::live::replay::{ReplayAsr, ReplaySettings, replay};
+use recog_live::live::speech::SpeechMap;
+use recog_live::live::text::rms_f32;
+use recog_live::live::{LiveAsr, SpeechDetector};
 use recog_live::log::Logger;
+
+/// The frozen sessions' signals are synthetic, not speech: they keep the loudness
+/// gate they were recorded with, one speech frame wherever 512 samples reach RMS 0.005.
+struct Loud;
+
+impl SpeechDetector for Loud {
+    fn speech(&self, chunk: &[f32]) -> SpeechMap {
+        let loud = rms_f32(chunk) >= VAD_RMS_THRESHOLD;
+        SpeechMap::new(
+            512,
+            chunk.as_chunks::<512>().0.iter().map(|frame| loud && rms_f32(frame) >= VAD_RMS_THRESHOLD).collect(),
+        )
+    }
+}
 
 fn event(json: &str) -> Event {
     let Value::Object(fields) = pyjson::loads(json).unwrap() else { panic!("{json}") };
@@ -186,6 +203,7 @@ fn the_frozen_ktalk_call_when_replayed_then_every_asr_call_answered_and_both_rem
         log,
         out: Arc::new(move |text: &str| sink.lock().unwrap().push_str(text)),
         policy: None,
+        speech: Arc::new(Loud),
     };
     // when
     let summary = replay(&session, &out, settings).unwrap();
@@ -230,6 +248,7 @@ fn a_session_that_is_missing_or_empty_when_replayed_then_an_error_naming_it() {
         log: Logger::capture(ManualClock::new(0.0).shared()).0,
         out: Arc::new(|_: &str| {}),
         policy: None,
+        speech: Arc::new(Loud),
     };
     // when
     let missing = replay(&dir.path().join("missing"), &dir.path().join("out"), settings()).unwrap_err();
