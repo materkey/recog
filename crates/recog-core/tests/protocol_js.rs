@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use recog_core::protocol as p;
 
-/// The extension's sources (`browser-extension/src`) or the web UI (`app.js`).
+/// The extension's sources (`browser-extension/src`) or the web UI's scripts
+/// (`crates/recog-web/static`).
 #[derive(Clone, Copy, Debug)]
 enum Side {
     Extension,
@@ -46,7 +47,7 @@ const SHARED_WITH_JS: &[(&str, &[Side])] = &[
     (p::SCREEN_SHARE_SNAPSHOT_PART, &[Side::Extension]),
     (p::SCREEN_SHARE_SNAPSHOT, &[Side::Extension]),
     (p::CAPABILITY_SCREEN_SNAPSHOT, &[Side::Extension]),
-    (p::COPILOT_CHAT_IMAGE_PART, &[Side::Extension]),
+    (p::COPILOT_CHAT_IMAGE_PART, &[Side::Extension, Side::WebUi]),
 ];
 
 fn repo_root() -> PathBuf {
@@ -73,7 +74,11 @@ fn side_text(side: Side) -> String {
             sources(&root.join("browser-extension/src"), &mut files);
             files
         }
-        Side::WebUi => vec![root.join("crates/recog-web/static/app.js")],
+        Side::WebUi => {
+            let mut files = Vec::new();
+            sources(&root.join("crates/recog-web/static"), &mut files);
+            files
+        }
     };
     assert!(!files.is_empty(), "no JavaScript for {side:?}");
     files.iter().map(|f| fs::read_to_string(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()))).collect()

@@ -39,16 +39,16 @@ reasoning.
   `git pull`: `cargo setup --no-extension`, then, outside a call,
   `recog service restart`.
 - **Pictures pasted into the Copilot chat reach the Copilot.** In the Copilot
-  panel on the conference page, a picture pasted (Cmd+V) into the question
-  field is attached to the next question: up to four, each scaled to 2000
-  points on its longest side and refused past 3 MB; a question may be pictures
-  alone. The Copilot, on Claude Code and on Codex, gets them through the new
-  `get_chat_images` tool of its channel and reads the text in them as data.
-  After `git pull`: `cargo setup`, Reload the extension in
+  panel on the conference page and in the web UI's panel, a picture pasted
+  (Cmd+V) into the question field is attached to the next question: up to four,
+  each scaled to 2000 points on its longest side and refused past 3 MB; a
+  question may be pictures alone. The Copilot, on Claude Code and on Codex, gets
+  them through the new `get_chat_images` tool of its channel and reads the text
+  in them as data. After `git pull`: `cargo setup`, Reload the extension in
   `chrome://extensions`, for the desktop client run
   `bin/recog desktop enable --app …` again and restart KTalk, then, outside a
-  call, `recog service restart`. Until the restart the panel refuses a pasted
-  picture and says the service is older than the extension.
+  call, `recog service restart`, and reload open web UI tabs. Until the restart
+  both panels refuse a pasted picture and say what to run.
 - **A Copilot answer no longer shows up twice.** When the Copilot session
   answered with the id of an earlier, already answered question, that answer
   still reached the chat, and its resend with the right id showed it a second

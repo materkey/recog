@@ -1,3 +1,4 @@
+/* global CopilotImages -- copilot-images.js, loaded before this file */
 /**
  * Recog Transcripts - Vanilla JS SPA
  */
@@ -837,6 +838,31 @@ const views = {
             text.textContent = labels[status] || status;
         },
 
+        // The stream's `init`: the current meeting, its rows, and whether pictures
+        // may be pasted into the Copilot chat.
+        applyInit(msg, infoEl, transcriptEl) {
+            this.currentMeeting = msg.meeting;
+            this.segments = msg.segments || [];
+            this.refineEnabled = msg.refine_enabled === true;
+            CopilotImages.setAllowed(msg.chat_images);
+            // Do NOT clear pendingRefines here: a `transcript_refine`
+            // forwarded by the bridge can arrive BEFORE the init
+            // handshake completes. Clearing would drop that update,
+            // leaving the tier-1 row stuck even though backend
+            // emitted a tier-2 refine. `appendSegments` below
+            // consumes matching entries per segment id and leaves
+            // non-matching entries for future `segments` events.
+            // Cross-meeting cleanup: a WS reconnect whose init
+            // lands on a different meeting (meeting rotated while
+            // we were offline) must not leak the previous
+            // meeting's pending refines, since segment_ids restart
+            // at 1 per meeting and would alias.
+            this.prunePendingRefinesForMeeting(msg.meeting ? msg.meeting.id : null);
+            this.renderMeetingInfo(msg.meeting, infoEl);
+            this.renderTranscript(transcriptEl);
+            updateCopilotControls();
+        },
+
         handleMessage(msg) {
             const infoEl = document.getElementById('live-meeting-info');
             const transcriptEl = document.getElementById('live-transcript');
@@ -846,25 +872,7 @@ const views = {
                     applyPrivacyState(msg);
                     break;
                 case 'init':
-                    this.currentMeeting = msg.meeting;
-                    this.segments = msg.segments || [];
-                    this.refineEnabled = msg.refine_enabled === true;
-                    // Do NOT clear pendingRefines here: a `transcript_refine`
-                    // forwarded by the bridge can arrive BEFORE the init
-                    // handshake completes. Clearing would drop that update,
-                    // leaving the tier-1 row stuck even though backend
-                    // emitted a tier-2 refine. `appendSegments` below
-                    // consumes matching entries per segment id and leaves
-                    // non-matching entries for future `segments` events.
-                    // Cross-meeting cleanup: a WS reconnect whose init
-                    // lands on a different meeting (meeting rotated while
-                    // we were offline) must not leak the previous
-                    // meeting's pending refines, since segment_ids restart
-                    // at 1 per meeting and would alias.
-                    this.prunePendingRefinesForMeeting(msg.meeting ? msg.meeting.id : null);
-                    this.renderMeetingInfo(msg.meeting, infoEl);
-                    this.renderTranscript(transcriptEl);
-                    updateCopilotControls();
+                    this.applyInit(msg, infoEl, transcriptEl);
                     break;
 
                 case 'meeting_change':
@@ -1278,6 +1286,7 @@ function renderCopilotMessage(msg) {
 
     wrapper.appendChild(header);
     wrapper.appendChild(textEl);
+    if (msg.image_count) wrapper.appendChild(CopilotImages.imagesElement(msg));
     messagesEl.appendChild(wrapper);
     scrollCopilotToBottom();
     return wrapper;
@@ -1681,15 +1690,9 @@ function buildCopilotTranscriptWindow() {
         }));
 }
 
-function submitCopilotChat() {
-    const input = copilotEl('copilot-input');
-    if (!input || input.disabled) return;
-    const text = (input.value || '').trim();
-    if (!text) return;
-
+function copilotQuestionFrame(requestId, text, imageCount) {
     const meeting = views.live.currentMeeting;
-    const requestId = generateCopilotRequestId();
-    const sent = sendCopilotFrame({
+    const frame = {
         type: 'copilot_chat_message',
         request_id: requestId,
         text: text,
@@ -1697,29 +1700,117 @@ function submitCopilotChat() {
         meeting_title: (meeting && meeting.title) || null,
         transcript_window: buildCopilotTranscriptWindow(),
         created_at: Date.now()
-    });
-    if (!sent) {
-        // WS not OPEN: error bubble, input untouched, no pending entry.
-        appendCopilotMessage({
-            kind: 'error',
-            text: 'Bridge offline: сообщение не отправлено.'
-        });
-        return;
-    }
+    };
+    if (imageCount > 0) frame.image_count = imageCount;
+    return frame;
+}
 
-    const userId = appendCopilotMessage({
-        kind: 'user',
-        text: text,
-        request_id: requestId
-    });
+// The user's bubble and Claude's placeholder of a question, and its pending entry.
+function addCopilotPlaceholders(requestId, text, images = []) {
+    const question = { kind: 'user', text: text, request_id: requestId };
+    if (images.length > 0) {
+        question.image_count = images.length;
+        question.previews = images.map(
+            image => image.preview
+        );
+    }
+    const userId = appendCopilotMessage(question);
     const assistantId = appendCopilotMessage({
         kind: 'assistant',
         text: 'Жду ответа Claude…',
         request_id: requestId,
         status: 'working'
     });
-    copilotState.pending.set(requestId, { userId, assistantId, createdAt: Date.now() });
+    copilotState.pending.set(requestId, { userId, assistantId, createdAt: Date.now(), imageCount: images.length });
+}
+
+function copilotBridgeOfflineBubble() {
+    appendCopilotMessage({
+        kind: 'error',
+        text: 'Bridge offline: сообщение не отправлено.'
+    });
+}
+
+function submitCopilotChat() {
+    const input = copilotEl('copilot-input');
+    if (!input || input.disabled) return;
+    const text = (input.value || '').trim();
+    if (CopilotImages.count() > 0) {
+        submitCopilotImages(input, text);
+        return;
+    }
+    if (!text) return;
+
+    const requestId = generateCopilotRequestId();
+    if (!sendCopilotFrame(copilotQuestionFrame(requestId, text, 0))) {
+        // WS not OPEN: error bubble, input untouched, no pending entry.
+        copilotBridgeOfflineBubble();
+        return;
+    }
+    addCopilotPlaceholders(requestId, text);
     input.value = '';
+}
+
+// A question with images: its placeholder first, so that a reply or a failure has
+// its bubble, then its parts and the question, all on the socket they started on.
+// The text may be empty: the images are the question.
+function submitCopilotImages(input, text) {
+    const ws = views.live.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        copilotBridgeOfflineBubble();
+        return;
+    }
+    if (!CopilotImages.allowed()) {
+        appendCopilotMessage({ kind: 'error', text: CopilotImages.STALE_SERVICES });
+        return;
+    }
+    // Taken now, a picture still being prepared would go with the next question.
+    if (CopilotImages.preparing()) {
+        appendCopilotMessage({ kind: 'error', text: CopilotImages.PREPARING });
+        return;
+    }
+    const images = CopilotImages.take();
+    const requestId = generateCopilotRequestId();
+    addCopilotPlaceholders(requestId, text, images);
+    input.value = '';
+    void deliverCopilotImages(ws, requestId, copilotQuestionFrame(requestId, text, images.length), images);
+}
+
+async function deliverCopilotImages(ws, requestId, frame, images) {
+    let sent = false;
+    try {
+        sent = await CopilotImages.send(requestId, images, ws);
+    } catch (error) {
+        console.error('[copilot] images not sent', error);
+    }
+    if (!sent || ws.readyState !== WebSocket.OPEN) {
+        copilotFailPlaceholder(requestId, CopilotImages.LOST);
+        return;
+    }
+    ws.send(JSON.stringify(frame));
+    setTimeout(
+        () => copilotCheckImagesRelayed(requestId),
+        CopilotImages.ECHO_TIMEOUT_MS
+    );
+}
+
+// The bridge echoes a question it delivered, with the count of the images it
+// relayed; an older bridge drops the images and sends no count.
+function copilotCheckImagesRelayed(requestId) {
+    const pending = copilotState.pending.get(requestId);
+    if (pending && pending.imageCount && !pending.imagesRelayed) {
+        copilotFailPlaceholder(requestId, CopilotImages.NOT_RELAYED);
+    }
+}
+
+function copilotNoteImagesEcho(data) {
+    const pending = copilotState.pending.get(data.request_id);
+    if (!pending || !pending.imageCount) return;
+    if (data.image_count === pending.imageCount) {
+        pending.imagesRelayed = true;
+    } else {
+        copilotFailPlaceholder(data.request_id, CopilotImages.NOT_RELAYED);
+    }
 }
 
 // A frame of the shared dialog: live or replayed, each is shown once. A frontend
@@ -1756,13 +1847,16 @@ function copilotQuestionShown(requestId) {
 // A question asked elsewhere. Its reply arrives as an ordinary append, since
 // only the asking tab holds a placeholder; this tab's own question is on screen.
 function handleCopilotChatEcho(data) {
+    copilotNoteImagesEcho(data);
     if (copilotQuestionShown(data.request_id)) return;
-    appendCopilotMessage({
+    const question = {
         kind: 'user',
         text: data.text,
         request_id: data.request_id,
         time: copilotTimeDisplay(data.created_at)
-    });
+    };
+    if (Number.isInteger(data.image_count) && data.image_count > 0) question.image_count = data.image_count;
+    appendCopilotMessage(question);
 }
 
 function handleCopilotReply(data) {
@@ -1851,6 +1945,9 @@ function copilotFailPlaceholder(requestId, text) {
 }
 
 function handleCopilotAgentStateFrame(data) {
+    // Every agent-state frame of a bridge that relays pasted images says so: a bridge
+    // that came up after this tab's init brings the word here, an older one its lack.
+    CopilotImages.setAllowed(data.chat_images);
     handleCopilotAgentState(data.agent_state);
 }
 
@@ -2008,6 +2105,7 @@ function initCopilotPanel() {
                 submitCopilotChat();
             }
         });
+        input.addEventListener('paste', CopilotImages.onPaste);
     }
     copilotState.panelRect = copilotReadSavedPanelRect();
     bindCopilotPanelEvents();

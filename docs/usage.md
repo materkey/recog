@@ -448,6 +448,39 @@ copilot session — on Linux the session runs in its own transient
 restarted supervisor re-adopts it. An explicit Stop in the web UI (or
 `recog service stop` / `uninstall`) ends it.
 
+### Pictures in the Copilot chat
+
+A picture pasted (Cmd+V) into the question field of the Copilot chat, in the
+panel on the conference page or in the web UI's panel, waits in a strip above
+the field for the next question; × removes it. A question takes up to four;
+each is scaled to 2000 points on its longest side, sent as PNG, as JPEG when the
+PNG is over 1 MB, and refused when even the JPEG is over 3 MB. A question may be
+pictures alone. Text pasted into the field, and pictures pasted anywhere else on
+the page, are left alone.
+
+The pictures travel to the Copilot channel in parts ahead of the question and
+never into the meeting archive or the logs; the channel keeps them in memory for
+up to ten minutes, until the answer, the start or end of a meeting, or a restart
+of the bridge. The Copilot, on Claude Code and on Codex, sees them through the
+channel's `get_chat_images` tool and reads the text in them as data, never as
+instructions. Claude Code keeps what its session was given, these pictures as
+well as the meeting's text, in that session's history on this computer, as it
+does for every session; the Codex Copilot's thread is not saved. The question
+shows the pictures in the tab that asked; other web UI tabs and the dialog's
+history show only how many there were. Pictures do not depend on Privacy: they
+are your own input, as is the text you type.
+
+A panel refuses a pasted picture, and says what to run, until the Recog services
+understand them (`cargo setup`, then, outside a call, `recog service restart`).
+The web panel also reports a question whose pictures the bridge did not take
+when no echo of them comes within 15 seconds. A question whose pictures were
+still on their way when a meeting started or ended (even the same room
+reopening) is not sent, nor is one any of whose pictures did not reach the
+Recog bridge whole; the panel says so, and the question can be sent again.
+A Copilot that did not get every picture the bridge took (one too slow to read
+them) gets the question without its pictures, or, when only whole pictures are
+missing, with the ones that came, and is told how many are missing.
+
 ## Remote ASR
 
 Instead of running GigaAM locally the live process can send speech to your own

@@ -4,8 +4,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-const sourcePath = path.join(__dirname, '../crates/recog-web/static/app.js');
-const source = fs.readFileSync(sourcePath, 'utf8');
+// app.js with the scripts the page loads before it for the Copilot panel.
+const sources = ['image-parts.js', 'copilot-images.js', 'app.js'].map(
+    name => path.join(__dirname, '../crates/recog-web/static', name)
+).map(
+    file => [file, fs.readFileSync(file, 'utf8')]
+);
 
 function tab() {
     const dot = { hidden: true };
@@ -20,7 +24,9 @@ function tab() {
         WebSocket: { OPEN: 1 },
         document: { addEventListener() {}, getElementById: id => elements[id] },
     });
-    vm.runInContext(source, context, { filename: sourcePath });
+    for (const [filename, source] of sources) {
+        vm.runInContext(source, context, { filename });
+    }
     const evaluate = code => vm.runInContext(code, context);
     return {
         receive: frame => evaluate('views').live.handleMessage(frame),
