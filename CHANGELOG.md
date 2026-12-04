@@ -23,7 +23,10 @@ reasoning.
   `git pull`: `cargo setup`, Reload the extension in `chrome://extensions`, for
   the desktop client run `bin/recog desktop enable --app …` again and restart
   KTalk, then, outside a call, `recog service restart`. Until the restart the
-  command answers that the Recog service is older than the command.
+  command answers that the Recog service is older than the command. The
+  `recog-meetings` skill runs it when you say «покажи, что сейчас шарят» in a
+  chat; a copy of the skill installed with `npx skills add` learns it only when
+  the README's install command is run again.
 - **Quiet speech into the microphone is no longer dropped.** A 3 s chunk of the
   microphone or of system audio used to be transcribed only when it was loud as
   a whole (RMS 0.005), so a quiet voice, or a phrase that filled only part of a

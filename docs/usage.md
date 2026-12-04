@@ -323,6 +323,32 @@ Agent: (дочитывает остаток звонка: status: ended)
        закончился, курсор закрыт.
 ```
 
+### Showing a screen share in the chat
+
+During a KTalk call, in Chrome or in the desktop client, the same agent can look at
+what the other participants share: say «покажи, что сейчас шарят», and the skill runs
+`recog context screenshot`. The command asks the call's tab, through the bridge, for
+one fresh frame of each screen share of the others and prints who shares and where
+each frame was saved; the agent opens the frames and answers about them. In a chat
+attached to the call the skill passes its cursor, `recog context screenshot <cursor>`,
+so the frame comes from that call or not at all.
+
+- Nobody else sharing: `status: none`; your own share is never captured and shows as
+  `own: yes`. A share that gave no frame within a few seconds is listed with
+  `missing: no_frame`, one whose frame was too large with `missing: over_limit`, one
+  the tab could not read or encode with `missing: capture_failed`; the others come
+  with their frames.
+- The command follows **AI-функции** like `recog context read` and refuses while
+  **Privacy** is on: a frame shows names and faces that no `speaker_N` alias can
+  hide.
+- Frames are files under `<data dir>/context/screens/`, readable by you alone, and
+  are removed after a day (by the next screenshot, and by the live service every
+  hour). They never go into the meeting's folder.
+- Only KTalk's adapter answers; on other platforms, and with an extension from before
+  this command, it refuses with a request to update the extension. After updating
+  Recog the service has to be restarted outside a call (`recog service restart`); until
+  then the command says that the Recog service is older than the command.
+
 ## Copilot
 
 The **Privacy** toggle in the live and meeting views replaces speaker names with
