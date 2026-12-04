@@ -33,7 +33,8 @@
 //! | `ping` | extension | nothing (heartbeat) |
 //! | `clock_sync` | extension | browser-to-bridge clock offset |
 //! | `pcm_chunk` | extension | checked and handed to the `pcm_chunk` hook |
-//! | `copilot_chat_message` | extension, webapp | `copilot_user_message` to the channel, `copilot_chat_echo` to the webapp |
+//! | `copilot_chat_image_part` | extension, webapp | with the Copilot on, rebuilt and queued to every channel ahead of its question ([`chat_images`]) |
+//! | `copilot_chat_message` | extension, webapp | `copilot_user_message` to the channel (after the question's image parts), `copilot_chat_echo` to the webapp; both carry `image_count`, never the images |
 //! | `copilot_channel_reply` | channel | `copilot_reply` (or a terminal error for a stale request) |
 //! | `copilot_channel_status` | channel | `copilot_status` per request |
 //! | `get_recent_transcript_request` | channel | `get_recent_transcript_response` |
@@ -50,8 +51,10 @@
 //! Sent: `transcript`, `transcript_refine`, `transcript_history`, `new_meeting`,
 //! `meeting_join_rejected` (`ktalk_only`, `another_tab_active`,
 //! `capture_unavailable`), `meeting_started`, `meeting_ended`, `meeting_state`,
-//! `transcript_tick`, `copilot_user_message`, `copilot_chat_echo`, `copilot_reply`,
-//! `copilot_status` (`channel_connected`, `channel_disconnected`, `agent_state`,
+//! `transcript_tick`, `copilot_chat_image_part` and `copilot_user_message` to the
+//! channels, `copilot_chat_echo`, `copilot_reply`,
+//! `copilot_status` (`channel_connected`, `channel_disconnected`, `agent_state` (its
+//! primer with `chat_images: true`),
 //! `error`, `conference_active`, `supervisor_disconnected`, `manual_preempted` and the
 //! channel's per-request statuses), `get_recent_transcript_response`,
 //! `copilot_policy_updated`, `user_profile_updated`, `user_profile_applied`,
@@ -78,6 +81,7 @@
 
 pub mod ai;
 pub mod bridge;
+pub mod chat_images;
 pub mod client;
 pub mod copilot;
 mod debug;

@@ -109,6 +109,19 @@ impl Bridge {
         self.st().snapshots.keys().cloned().collect()
     }
 
+    /// The questions whose image parts are on their way to the channels, by request id.
+    #[must_use]
+    pub fn pending_chat_images(&self) -> Vec<String> {
+        self.st().chat_images.iter().filter(|(_, r)| r.relaying()).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The questions queued behind their image parts that a channel may still be
+    /// waiting for, by request id.
+    #[must_use]
+    pub fn queued_chat_questions(&self) -> Vec<String> {
+        self.st().chat_questions.iter().map(|q| q.request_id().to_owned()).collect()
+    }
+
     /// The cleanup of a client's departure (the `finally` of `_handle_client`).
     pub async fn disconnect_client(self: &Arc<Self>, client: &Arc<Client>) {
         self.disconnect(client).await;

@@ -36,8 +36,12 @@ use crate::watch::FsWatcher;
 use crate::{host_check, json, live_stream, permissions_window, routes, static_files};
 
 /// Frames a browser may send upstream through the live stream.
-pub const INBOUND_COPILOT_TYPES: [&str; 3] =
-    [protocol::COPILOT_CHAT_MESSAGE, protocol::COPILOT_SPAWN_REQUEST, protocol::COPILOT_STOP_REQUEST];
+pub const INBOUND_COPILOT_TYPES: [&str; 4] = [
+    protocol::COPILOT_CHAT_MESSAGE,
+    protocol::COPILOT_SPAWN_REQUEST,
+    protocol::COPILOT_STOP_REQUEST,
+    protocol::COPILOT_CHAT_IMAGE_PART,
+];
 /// Bridge frames kept for tabs that connect later.
 pub const COPILOT_DIALOG_TYPES: [&str; 2] = [protocol::COPILOT_CHAT_ECHO, protocol::COPILOT_REPLY];
 pub const COPILOT_DIALOG_LIMIT: usize = 200;
@@ -48,6 +52,9 @@ pub const COPILOT_DIALOG_LIMIT: usize = 200;
 pub struct CopilotRelay {
     pub primer: Option<String>,
     pub dialog: VecDeque<Value>,
+    /// The bridge of the current link said, in its latest agent-state frame, that it
+    /// relays images pasted into the chat.
+    pub chat_images: bool,
 }
 
 /// The debug AI context (`debug_ai_context`).
@@ -168,14 +175,40 @@ impl AppState {
         if data.get("type").and_then(Value::as_str) == Some(protocol::COPILOT_STATUS)
             && data.get("status").and_then(Value::as_str) == Some(protocol::STATUS_AGENT_STATE)
         {
-            self.relay().primer = Some(raw.to_owned());
+            let mut relay = self.relay();
+            relay.primer = Some(raw.to_owned());
+            relay.chat_images = data.get("chat_images") == Some(&Value::Bool(true));
         }
     }
 
-    /// The cached agent-state frame.
+    /// The bridge link dropped: the next bridge says again what it relays, and until
+    /// then neither `init` nor the kept agent-state frame says images can be pasted.
+    pub fn on_bridge_link_lost(&self) {
+        self.relay().chat_images = false;
+    }
+
+    /// Whether a panel may paste images: this server relays their parts, and the
+    /// bridge said it does too. Without that word an older bridge would take the
+    /// parts as unknown frames, which its session recorder writes down.
+    #[must_use]
+    pub fn chat_images(&self) -> bool {
+        self.relay().chat_images
+    }
+
+    /// The cached agent-state frame, its `chat_images` as this server knows it now.
     #[must_use]
     pub fn agent_state_primer(&self) -> Option<String> {
-        self.relay().primer.clone()
+        let relay = self.relay();
+        let primer = relay.primer.clone()?;
+        if relay.chat_images {
+            return Some(primer);
+        }
+        let Ok(Value::Object(mut frame)) = loads_untrusted(&primer) else { return Some(primer) };
+        if frame.get("chat_images") != Some(&Value::Bool(true)) {
+            return Some(primer);
+        }
+        frame.insert("chat_images", Value::Bool(false));
+        Some(json::unicode(&Value::Object(frame)))
     }
 
     /// The `copilot_history` frame, when there is a dialog.
@@ -249,6 +282,7 @@ impl BridgeHandler for WebBridgeHandler {
     fn disconnected(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let Some(state) = self.state.upgrade() else { return };
+            state.on_bridge_link_lost();
             if let Err(e) = state.profile.disconnected().await {
                 eprintln!("[settings] disconnect state unavailable: {e}");
             }

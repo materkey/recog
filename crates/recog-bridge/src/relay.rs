@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use recog_core::image_parts::MAX_IMAGES;
 use recog_core::protocol;
 use recog_core::pyjson::{Map, Value};
 
@@ -16,6 +17,23 @@ use crate::obj;
 
 pub(crate) fn status_frame(request_id: &str, status: &str, message: &str) -> Value {
     obj! {"type" => protocol::COPILOT_STATUS, "request_id" => request_id, "status" => status, "message" => message}
+}
+
+/// The images a chat question says it has: an integer from 1 to
+/// [`MAX_IMAGES`], else none.
+fn chat_image_count(data: &Map) -> Option<i128> {
+    match data.get("image_count") {
+        Some(Value::Int(n)) if (1..=MAX_IMAGES as i128).contains(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// A chat question's text: a string, empty only when images come with it.
+fn chat_text(data: &Map, image_count: Option<i128>) -> Option<&str> {
+    match data.get("text") {
+        Some(Value::Str(text)) if !text.is_empty() || image_count.is_some() => Some(text),
+        _ => None,
+    }
 }
 
 /// What a `get_recent_transcript_request` asks for; a field of the wrong type gets
@@ -105,6 +123,8 @@ impl Bridge {
     /// gets a terminal error.
     async fn fail_requests_of_disabled_copilot(&self) {
         self.set_manual_copilot_active(false);
+        // Every pending request, these among them, gets its error below.
+        let _unsent = self.stop_chat_images("copilot_off");
         let pending: Vec<String> = self.st().pending.keys().cloned().collect();
         for request_id in pending {
             // Python builds this one with `status` before `request_id`.
@@ -160,6 +180,12 @@ impl Bridge {
             self.log("[KTalk Bridge] copilot_channel_hello without websocket — ignored");
             return Ok(());
         };
+        // A channel gets every question and the images pasted with it; a page of an
+        // allowed origin is still not the Copilot's channel.
+        if self.st().clients.pages.contains(&client.id) {
+            self.log("[KTalk Bridge] copilot_channel_hello from a browser page — ignored");
+            return Ok(());
+        }
         let (first, no_extensions) = {
             let mut st = self.st();
             st.clients.connected.remove(&client.id);
@@ -189,10 +215,14 @@ impl Bridge {
             self.log("[KTalk Bridge] copilot_chat_message missing/invalid request_id — ignored");
             return Ok(());
         };
-        let Some(text) = json::nonempty_str(data.get("text")) else {
+        let image_count = chat_image_count(data);
+        let Some(text) = chat_text(data, image_count) else {
             self.log("[KTalk Bridge] copilot_chat_message missing/invalid text — ignored");
             return Ok(());
         };
+        if self.chat_question_refused(request_id, image_count, client).await {
+            return Ok(());
+        }
         let meeting_id = self.chat_meeting_id();
         let created_at = self.created_at_or_now(data);
         let channels = {
@@ -200,39 +230,47 @@ impl Bridge {
             st.clients.list(&st.clients.channels)
         };
         if channels.is_empty() {
+            self.queue_chat_question(request_id, client, &[], "");
             self.reply_no_channel(client, request_id).await;
             return Ok(());
         }
-        let outbound = with_identity(
-            self,
-            protocol::COPILOT_USER_MESSAGE,
-            &[
-                ("request_id", Value::from(request_id)),
-                ("text", Value::from(text)),
-                ("meeting_id", Value::from(meeting_id.as_deref())),
-                ("meeting_title", data.get("meeting_title").cloned().unwrap_or(Value::Null)),
-                ("transcript_window", data.get("transcript_window").cloned().unwrap_or(Value::Null)),
-                ("created_at", created_at.clone()),
-            ],
-        );
+        let mut fields = vec![
+            ("request_id", Value::from(request_id)),
+            ("text", Value::from(text)),
+            ("meeting_id", Value::from(meeting_id.as_deref())),
+            ("meeting_title", data.get("meeting_title").cloned().unwrap_or(Value::Null)),
+            ("transcript_window", data.get("transcript_window").cloned().unwrap_or(Value::Null)),
+            ("created_at", created_at.clone()),
+        ];
+        let mut echo = obj! {"type" => protocol::COPILOT_CHAT_ECHO, "request_id" => request_id, "text" => text, "created_at" => created_at};
+        if let (Some(count), Value::Object(map)) = (image_count, &mut echo) {
+            fields.push(("image_count", Value::Int(count)));
+            map.insert("image_count", Value::Int(count));
+        }
+        let outbound = with_identity(self, protocol::COPILOT_USER_MESSAGE, &fields);
         // Published before the first send, so a join re-entering meanwhile can mark it.
         self.st().pending.insert(request_id.to_owned(), meeting_id.clone().unwrap_or_default());
         let message = dumps(&outbound);
-        let echo = obj! {"type" => protocol::COPILOT_CHAT_ECHO, "request_id" => request_id, "text" => text, "created_at" => created_at};
-        let forwards = channels.iter().map(|channel| async {
-            if let Err(e) = self.send_bounded(channel, &message).await {
+        // A channel that has the question's parts gets the question after them.
+        let relayed = self.queue_chat_question(request_id, client, &channels, &message);
+        let direct = channels.iter().filter(|c| !relayed.contains(&c.id));
+        let forwards = direct.map(|channel| async {
+            self.send_bounded(channel, &message).await.unwrap_or_else(|e| {
                 self.log(&format!("[KTalk Bridge] Failed to forward copilot_chat_message to channel client: {e}"));
-            }
+                false
+            })
         });
-        futures_util::future::join(self.broadcast_to_subscribers(&echo), futures_util::future::join_all(forwards))
-            .await;
+        let (_, sent) =
+            futures_util::future::join(self.broadcast_to_subscribers(&echo), futures_util::future::join_all(forwards))
+                .await;
+        self.chat_question_sent_directly(request_id, sent.contains(&true));
         Ok(())
     }
 
     /// The meeting a chat question belongs to. Only a conference request is stamped:
     /// a manual one would get the orphan meeting, which a silence split rotates, and
     /// its reply would look stale.
-    fn chat_meeting_id(&self) -> Option<String> {
+    pub(crate) fn chat_meeting_id(&self) -> Option<String> {
         if self.storage().is_some() && self.is_conference_active() { self.current_meeting_id() } else { None }
     }
 
@@ -241,6 +279,35 @@ impl Bridge {
         match data.get("created_at") {
             Some(v) if json::is_number(v) => v.clone(),
             _ => Value::Float(self.now() * 1000.0),
+        }
+    }
+
+    /// Whether the question goes no further: its id names another question (ignored),
+    /// or its images cannot go with it (its sender learns why).
+    async fn chat_question_refused(
+        &self,
+        request_id: &str,
+        image_count: Option<i128>,
+        client: Option<&Arc<Client>>,
+    ) -> bool {
+        if let Some(refusal) = self.chat_id_refusal(request_id, client) {
+            self.log(&format!("[KTalk Bridge] copilot_chat_message {refusal} — ignored"));
+            return true;
+        }
+        let Some(refusal) = image_count.and_then(|count| self.chat_images_refusal(request_id, client, count)) else {
+            return false;
+        };
+        self.log(&format!("[KTalk Bridge] copilot_chat_message {request_id} refused: {refusal}"));
+        self.reply_chat_refused(client, request_id, refusal).await;
+        true
+    }
+
+    /// A question with images that cannot go: its sender learns why.
+    async fn reply_chat_refused(&self, client: Option<&Arc<Client>>, request_id: &str, message: &str) {
+        let Some(client) = client else { return };
+        let frame = status_frame(request_id, "error", message);
+        if let Err(e) = client.sink.send(dumps(&frame)).await {
+            self.log(&format!("[KTalk Bridge] Failed to send the refusal of a chat question: {e}"));
         }
     }
 
@@ -572,9 +639,11 @@ impl Bridge {
     }
 }
 
-/// The agent chip's status frame.
+/// The agent chip's status frame. It also says that this bridge relays images pasted
+/// into the chat (`chat_images`): every one says it, so a panel that was open while an
+/// older bridge came back learns from the first frame of that bridge that it cannot.
 pub(crate) fn agent_state_frame(effective: String) -> Value {
-    obj! {"type" => protocol::COPILOT_STATUS, "request_id" => "", "status" => protocol::STATUS_AGENT_STATE, protocol::STATUS_AGENT_STATE => effective}
+    obj! {"type" => protocol::COPILOT_STATUS, "request_id" => "", "status" => protocol::STATUS_AGENT_STATE, protocol::STATUS_AGENT_STATE => effective, "chat_images" => true}
 }
 
 /// `{"type": kind, "message": message}`: a refresh the webapp asked for failed.

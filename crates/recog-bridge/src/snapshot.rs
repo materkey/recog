@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use recog_core::image_parts::{MAX_IMAGES, MAX_REQUEST_BYTES, PART_BYTES};
+use recog_core::image_parts::MAX_REQUEST_BYTES;
 use recog_core::protocol;
 use recog_core::pyjson::{Map, Value};
 
@@ -27,7 +27,7 @@ use crate::bridge::Bridge;
 use crate::client::{Client, ClientId, Connection};
 use crate::json::{self, dumps};
 use crate::obj;
-use crate::parts_relay::PartsRelay;
+use crate::parts_relay::{Part, PartsRelay};
 
 /// The path a requester connects to.
 pub const SNAPSHOT_PATH: &str = "/snapshot";
@@ -37,8 +37,6 @@ pub const SNAPSHOT_IDLE: Duration = Duration::from_secs(8);
 pub const SNAPSHOT_TOTAL: Duration = Duration::from_secs(20);
 /// Requests waiting at once.
 const MAX_PENDING: usize = 4;
-/// The base64 text of one part.
-const PART_TEXT: usize = PART_BYTES.div_ceil(3) * 4;
 /// Shares an answer may list.
 pub const MAX_SHARES: usize = 32;
 /// Characters kept of a text field of an answer.
@@ -67,41 +65,6 @@ fn error_frame(request_id: &str, reason: &str) -> String {
         "status" => "error",
         "reason" => reason,
     })
-}
-
-/// A part's fields, checked.
-struct Part<'a> {
-    index: i128,
-    seq: i128,
-    last: bool,
-    data: &'a str,
-}
-
-impl<'a> Part<'a> {
-    fn read(data: &'a Map) -> Option<Self> {
-        let index = match data.get("index") {
-            Some(Value::Int(i)) if (0..MAX_IMAGES as i128).contains(i) => *i,
-            _ => return None,
-        };
-        let seq = match data.get("seq") {
-            Some(Value::Int(s)) if (0..=MAX_REQUEST_BYTES as i128).contains(s) => *s,
-            _ => return None,
-        };
-        let Some(Value::Bool(last)) = data.get("last") else { return None };
-        let text = data.get("data").and_then(Value::as_str).filter(|t| t.len() <= PART_TEXT)?;
-        Some(Self { index, seq, last: *last, data: text })
-    }
-
-    fn frame(&self, request_id: &str) -> String {
-        dumps(&obj! {
-            "type" => protocol::SCREEN_SHARE_SNAPSHOT_PART,
-            "request_id" => request_id,
-            "index" => Value::Int(self.index),
-            "seq" => Value::Int(self.seq),
-            "last" => self.last,
-            "data" => self.data,
-        })
-    }
 }
 
 fn short_text(value: &str) -> Value {
@@ -319,13 +282,15 @@ impl Bridge {
         let relay = {
             let mut st = self.st();
             let Some(record) = st.snapshots.get_mut(request_id) else { return };
-            record.bytes += part.data.len() / 4 * 3;
+            record.bytes += part.bytes();
             record.last_frame = now;
             (record.bytes <= MAX_REQUEST_BYTES).then(|| record.relay.clone())
         };
         match relay {
             None => self.fail_snapshot(request_id, "over_limit"),
-            Some(relay) if !relay.push(part.frame(request_id)) => self.fail_snapshot(request_id, "overflow"),
+            Some(relay) if !relay.push(part.frame(protocol::SCREEN_SHARE_SNAPSHOT_PART, request_id)) => {
+                self.fail_snapshot(request_id, "overflow");
+            }
             Some(_) => {}
         }
     }

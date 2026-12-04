@@ -256,13 +256,7 @@ impl Bridge {
     /// `meeting_started` for a joined meeting: the previous meeting's requests go
     /// stale, and a manual Copilot is preempted.
     async fn start_joined_meeting(self: &Arc<Self>, switch: &JoinSwitch, title: Value) -> Result<(), String> {
-        // A direct switch to another meeting strands the old meeting's requests:
-        // their late replies must not reach the new meeting's Copilot tab.
-        let prev_meeting_id = switch.prev_meeting_id.as_deref();
-        if prev_meeting_id.is_some_and(|p| !p.is_empty()) && switch.prev_meeting_id != switch.meeting_id {
-            self.mark_stale_logged(prev_meeting_id, false, "on meeting_join transition");
-        }
-        self.fail_snapshots_of_meeting("meeting_changed");
+        self.end_requests_of_previous_meeting(switch);
         // Segment ids restart at 1 per meeting.
         self.clear_transcript_buffer();
         let started = self.meeting_started_frame(switch.meeting_id.as_deref(), title.clone());
@@ -275,6 +269,24 @@ impl Bridge {
         }
         self.st().tick = Some(TickState::new(switch.meeting_id.clone(), title, self.now()));
         Ok(())
+    }
+
+    /// A meeting joined: a direct switch to another meeting strands the old meeting's
+    /// requests, whose late replies must not reach the new meeting's Copilot tab, and
+    /// the snapshots and pasted images on their way end whatever the meeting.
+    fn end_requests_of_previous_meeting(&self, switch: &JoinSwitch) {
+        let prev_meeting_id = switch.prev_meeting_id.as_deref();
+        if prev_meeting_id.is_some_and(|p| !p.is_empty()) && switch.prev_meeting_id != switch.meeting_id {
+            self.mark_stale_logged(prev_meeting_id, false, "on meeting_join transition");
+        }
+        self.end_requests_of_meeting("meeting_changed");
+    }
+
+    /// A meeting started or ended: no snapshot or pasted image of the one before goes
+    /// on, even in the same room (which keeps the meeting id).
+    fn end_requests_of_meeting(&self, reason: &str) {
+        self.fail_snapshots_of_meeting(reason);
+        self.stop_chat_images_of_meeting(reason);
     }
 
     fn meeting_started_frame(&self, meeting_id: Option<&str>, title: Value) -> Value {
@@ -306,7 +318,7 @@ impl Bridge {
         let Some(storage) = self.storage() else { return Ok(()) };
         let (prev_meeting_id, new_meeting_id) = self.leave_stored_meeting(&storage, &reason)?;
         self.mark_stale_logged(prev_meeting_id.as_deref(), true, "on meeting_leave");
-        self.fail_snapshots_of_meeting("meeting_ended");
+        self.end_requests_of_meeting("meeting_ended");
         let ended = self.meeting_ended_frame(prev_meeting_id.as_deref());
         self.st().tick = None;
         self.clear_transcript_buffer();
@@ -350,7 +362,7 @@ impl Bridge {
         self.switch_stored_meeting(&storage, |store| store.on_ktalk_leave("disconnected"))?;
         self.start_increments(prev_meeting_id.as_deref(), prev_meeting_path);
         self.mark_stale_logged(prev_meeting_id.as_deref(), true, "on extension disconnect");
-        self.fail_snapshots_of_meeting("meeting_ended");
+        self.end_requests_of_meeting("meeting_ended");
         self.st().tick = None;
         self.clear_transcript_buffer();
         if prev_meeting_id.as_deref().is_some_and(|m| !m.is_empty()) {

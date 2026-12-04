@@ -622,6 +622,22 @@ async fn given_active_meeting_when_copilot_agent_status_arrives_then_stored_and_
 }
 
 #[tokio::test]
+async fn given_active_meeting_when_the_agent_state_is_broadcast_then_it_says_images_can_be_pasted() {
+    // given: a panel open before an older bridge came back learns it from this frame
+    let (h, ext) = bridge_with_active_ktalk();
+    // when
+    h.process(r#"{"type": "copilot_agent_status", "status": "online"}"#, None).await.unwrap();
+    // then
+    let states: Vec<Value> = ext
+        .of_type("copilot_status")
+        .into_iter()
+        .filter(|f| field(f, "status").as_str() == Some("agent_state"))
+        .collect();
+    assert!(!states.is_empty());
+    assert!(states.iter().all(|f| field(f, "chat_images") == &Value::Bool(true)), "{states:?}");
+}
+
+#[tokio::test]
 async fn given_active_meeting_when_copilot_agent_status_blank_then_ignored() {
     // given
     let (h, ext) = bridge_with_active_ktalk();
@@ -659,7 +675,9 @@ async fn given_steady_online_chip_when_client_reconnects_then_primed_with_agent_
         fake.sink.frames().into_iter().filter(|f| field(f, "status").as_str() == Some("agent_state")).collect();
     assert_eq!(
         primers,
-        [json(r#"{"type": "copilot_status", "request_id": "", "status": "agent_state", "agent_state": "online"}"#)]
+        [json(
+            r#"{"type": "copilot_status", "request_id": "", "status": "agent_state", "agent_state": "online", "chat_images": true}"#
+        )]
     );
 }
 

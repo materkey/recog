@@ -4,17 +4,23 @@
 //! Both are gated by the Origin allowlist before the handshake completes (WebSockets
 //! bypass CORS). The live stream sends `init` with the current meeting, then the cached
 //! agent-state frame and the shared dialog (`copilot_history`), and relays the
-//! browser's three Copilot frame types to the bridge verbatim, answering
-//! `bridge_disconnected` when the link is down. Closing a tab sends nothing upstream.
+//! browser's Copilot frame types to the bridge verbatim, answering
+//! `bridge_disconnected` when the link is down. `init` carries `chat_images`: true
+//! when this server and the bridge both relay the parts of images pasted into the
+//! Copilot chat, so a panel served after a `git pull` knows the running services are
+//! new enough for them. A
+//! frame longer than the bridge takes is answered with an error instead of being
+//! relayed. Closing a tab sends nothing upstream.
 
 use std::sync::Arc;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::http::HeaderMap;
 use futures_util::{SinkExt as _, StreamExt as _};
+use recog_core::image_parts::MAX_FRAME_BYTES;
 use recog_core::meeting_storage::MeetingStorage;
 use recog_core::protocol;
-use recog_core::pyjson::Value;
+use recog_core::pyjson::{Map, Value};
 use recog_core::ws_origin::origin_allowed;
 use tokio::sync::{mpsc, oneshot};
 
@@ -42,21 +48,8 @@ pub fn origin_rejection(headers: &HeaderMap, extra: &[String]) -> Option<String>
 /// `handle_client_frame`: a whitelisted Copilot frame relayed verbatim; on failure
 /// the originating client gets `bridge_disconnected` with its `request_id`.
 pub async fn handle_client_frame(state: &AppState, raw: &str, reply: &(dyn Fn(String) -> bool + Sync)) {
-    let data = match loads_untrusted(raw) {
-        Ok(Value::Object(map)) => map,
-        Ok(_) => {
-            eprintln!("[live-stream] dropped non-object client frame");
-            return;
-        }
-        Err(_) => {
-            eprintln!("[live-stream] dropped malformed client frame");
-            return;
-        }
-    };
-    let kind = data.get("type");
-    if !kind.and_then(Value::as_str).is_some_and(|k| INBOUND_COPILOT_TYPES.contains(&k)) {
-        let shown = kind.map_or_else(|| "None".to_owned(), Value::py_repr);
-        eprintln!("[live-stream] dropped non-copilot client frame type={shown}");
+    let Some(data) = copilot_frame(raw) else { return };
+    if held_back(state, raw, &data, reply) {
         return;
     }
     let sent = match state.subscriber() {
@@ -74,6 +67,80 @@ pub async fn handle_client_frame(state: &AppState, raw: &str, reply: &(dyn Fn(St
     if !reply(json::ascii(&frame)) {
         eprintln!("[live-stream] bridge_disconnected reply failed: connection closed");
     }
+}
+
+/// The browser's frame when it is an object of a whitelisted Copilot type; anything
+/// else is dropped with a line in the log.
+fn copilot_frame(raw: &str) -> Option<Map> {
+    let data = match loads_untrusted(raw) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) => {
+            eprintln!("[live-stream] dropped non-object client frame");
+            return None;
+        }
+        Err(_) => {
+            eprintln!("[live-stream] dropped malformed client frame");
+            return None;
+        }
+    };
+    let kind = data.get("type");
+    if !kind.and_then(Value::as_str).is_some_and(|k| INBOUND_COPILOT_TYPES.contains(&k)) {
+        let shown = kind.map_or_else(|| "None".to_owned(), Value::py_repr);
+        eprintln!("[live-stream] dropped non-copilot client frame type={shown}");
+        return None;
+    }
+    Some(data)
+}
+
+/// Whether a frame the bridge must not get goes no further, its request told when it
+/// has one: images for a bridge that has not said it relays them, or a frame past the
+/// bridge's limit, on which the bridge would close the link of every tab.
+fn held_back(state: &AppState, raw: &str, data: &Map, reply: &(dyn Fn(String) -> bool + Sync)) -> bool {
+    if !state.chat_images() && carries_images(data) {
+        refuse_images(data, reply);
+        return true;
+    }
+    if raw.len() <= MAX_FRAME_BYTES {
+        return false;
+    }
+    eprintln!("[live-stream] dropped a client frame of {} bytes, over the bridge's limit", raw.len());
+    let frame = json::object([
+        ("type", Value::from(protocol::COPILOT_STATUS)),
+        ("status", Value::from("error")),
+        ("request_id", data.get("request_id").cloned().unwrap_or(Value::Null)),
+        ("message", Value::from("Кадр больше, чем принимает служба Recog.")),
+    ]);
+    reply(json::ascii(&frame));
+    true
+}
+
+/// A part of a pasted image, or a question that names images.
+fn carries_images(data: &Map) -> bool {
+    match data.get("type").and_then(Value::as_str) {
+        Some(protocol::COPILOT_CHAT_IMAGE_PART) => true,
+        Some(protocol::COPILOT_CHAT_MESSAGE) => data.get("image_count").is_some_and(|n| *n != Value::Null),
+        _ => false,
+    }
+}
+
+/// Images for a bridge that has not said it relays them (an older one would hand the
+/// parts to its session recorder): the parts go nowhere, the question gets an error.
+fn refuse_images(data: &Map, reply: &(dyn Fn(String) -> bool + Sync)) {
+    if data.get("type").and_then(Value::as_str) != Some(protocol::COPILOT_CHAT_MESSAGE) {
+        return;
+    }
+    let frame = json::object([
+        ("type", Value::from(protocol::COPILOT_STATUS)),
+        ("status", Value::from("error")),
+        ("request_id", data.get("request_id").cloned().unwrap_or(Value::Null)),
+        (
+            "message",
+            Value::from(
+                "Картинки не отправлены: мост Recog их не принимает. Выполните `cargo setup` и вне звонка `recog service restart`.",
+            ),
+        ),
+    ]);
+    reply(json::ascii(&frame));
 }
 
 /// How an endpoint's receive loop ended.
@@ -146,6 +213,7 @@ fn current_init(
         ("segments", segments),
         ("active_meetings", Value::Array(active.to_vec())),
         ("refine_enabled", Value::Bool(refine)),
+        ("chat_images", Value::Bool(state.chat_images())),
     ]))
 }
 
@@ -163,6 +231,7 @@ async fn send_init(state: &Arc<AppState>, client: &Client) -> Result<(), String>
             ("segments", Value::Array(Vec::new())),
             ("active_meetings", Value::Array(Vec::new())),
             ("refine_enabled", Value::Bool(false)),
+            ("chat_images", Value::Bool(state.chat_images())),
         ]),
     };
     drop(guard);

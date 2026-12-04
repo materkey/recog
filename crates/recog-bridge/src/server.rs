@@ -321,7 +321,8 @@ impl Bridge {
             let _ = sink.close(1008, "origin not allowed".to_owned()).await;
             return;
         }
-        let (client, channels_present) = self.register_client(sink, remote_address);
+        let page = origins.as_deref().is_some_and(|o| !o.is_empty());
+        let (client, channels_present) = self.register_client(sink, remote_address, page);
         let golden = self.wired().golden;
         let golden_client = golden.as_ref().map(|tap| {
             let n = {
@@ -373,14 +374,17 @@ impl Bridge {
         Some(format!("disallowed origin {shown}"))
     }
 
-    /// The new socket counts as an extension until its hello; true when a Copilot
-    /// channel is connected.
-    fn register_client(&self, sink: Arc<dyn ClientSink>, remote_address: String) -> (Arc<Client>, bool) {
+    /// The new socket counts as an extension until its hello, and as a browser `page`
+    /// for good; true when a Copilot channel is connected.
+    fn register_client(&self, sink: Arc<dyn ClientSink>, remote_address: String, page: bool) -> (Arc<Client>, bool) {
         let client = Client::new(self.next_client_id(), sink, remote_address);
         let channels_present = {
             let mut st = self.st();
             st.clients.all.insert(client.id, client.clone());
             st.clients.connected.insert(client.id);
+            if page {
+                st.clients.pages.insert(client.id);
+            }
             // The extension restarts its counter on reload. The clock offset stays: a
             // subscriber reconnect must not wipe the extension's sync.
             st.last_seq = Value::Int(0);
@@ -391,7 +395,9 @@ impl Bridge {
     }
 
     /// The Copilot state a new socket must know: the channel when one is connected,
-    /// and the agent chip.
+    /// and the agent chip, whose frame also says that this bridge relays images pasted
+    /// into the chat (`chat_images`), so a panel newer than the service does not send
+    /// images that an older one would drop.
     async fn send_primers(&self, client: &Arc<Client>, channels_present: bool) {
         if channels_present {
             let frame = status_frame("", "channel_connected", "Copilot channel server connected");
@@ -465,6 +471,7 @@ impl Bridge {
             return;
         }
         self.fail_snapshots_of_owner(client.id);
+        self.drop_chat_images_of(client.id);
         if gone.was_channel && gone.no_channels {
             self.on_last_channel_gone().await;
         }
@@ -495,6 +502,7 @@ impl Bridge {
         c.channels.remove(&client.id);
         c.supervisors.remove(&client.id);
         c.requesters.remove(&client.id);
+        c.pages.remove(&client.id);
         c.timed_out.remove(&client.id);
         c.all.remove(&client.id);
         st.snapshot_capable.remove(&client.id);
@@ -600,6 +608,7 @@ impl Bridge {
             live.segment_completed(&segment);
         }
         self.check_snapshot_deadlines();
+        self.check_chat_image_deadlines();
         // Supervisor silence must flip the chip with no frame to trigger the merge.
         self.recompute_agent_state(None).await;
     }

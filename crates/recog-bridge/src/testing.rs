@@ -27,7 +27,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// How a [`RecordingSink`] answers a send.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub enum SendMode {
     /// Records the text and succeeds.
     #[default]
@@ -36,6 +36,11 @@ pub enum SendMode {
     Stall,
     /// Fails with this text (a dead socket).
     Fail(String),
+    /// Records the text, then resolves once the gate has a permit: a slow reader.
+    Held(Arc<tokio::sync::Semaphore>),
+    /// Fails once the gate has a permit, recording nothing: a peer that goes away
+    /// while a write to it is on its way.
+    HeldThenFail(Arc<tokio::sync::Semaphore>),
 }
 
 /// A sink that keeps what it was sent.
@@ -97,6 +102,17 @@ impl ClientSink for RecordingSink {
             }
             SendMode::Stall => Box::pin(futures_util::future::pending()),
             SendMode::Fail(e) => Box::pin(async move { Err(SendError(e)) }),
+            SendMode::Held(gate) => {
+                lock(&self.sent).push(text);
+                Box::pin(async move {
+                    let _ = gate.acquire().await.map(tokio::sync::SemaphorePermit::forget);
+                    Ok(())
+                })
+            }
+            SendMode::HeldThenFail(gate) => Box::pin(async move {
+                let _ = gate.acquire().await.map(tokio::sync::SemaphorePermit::forget);
+                Err(SendError("peer gone".into()))
+            }),
         }
     }
 

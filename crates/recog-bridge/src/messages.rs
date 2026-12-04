@@ -163,6 +163,10 @@ impl Bridge {
                 self.process_snapshot_frame(msg_type, data, client);
                 Ok(())
             }
+            protocol::COPILOT_CHAT_IMAGE_PART => {
+                self.on_chat_image_part(data, client);
+                Ok(())
+            }
             _ => self.process_call_frame(msg_type, data, client).await,
         }
     }

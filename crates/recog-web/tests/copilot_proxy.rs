@@ -57,8 +57,9 @@ fn subscribe(app: &App, subscriber: FakeSubscriber) -> Arc<FakeSubscriber> {
 
 #[tokio::test]
 async fn whitelisted_frames_when_the_subscriber_sends_then_relayed_verbatim_without_reply() {
-    for kind in ["copilot_chat_message", "copilot_spawn_request", "copilot_stop_request"] {
+    for kind in ["copilot_chat_message", "copilot_spawn_request", "copilot_stop_request", "copilot_chat_image_part"] {
         let app = App::new();
+        app.state.on_bridge_frame(bridge_primer(true)).await.unwrap();
         let subscriber = subscribe(&app, FakeSubscriber::default());
         let (replies, reply) = replies();
         let raw = format!(r#"{{"type": "{kind}", "request_id": "r1", "text": "hi"}}"#);
@@ -68,6 +69,29 @@ async fn whitelisted_frames_when_the_subscriber_sends_then_relayed_verbatim_with
         assert_eq!(*subscriber.sent.lock().unwrap(), [raw]);
         assert!(replies.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_frame_longer_than_the_bridge_takes_when_handled_then_not_relayed_and_its_request_told() {
+    let app = App::new();
+    app.state.on_bridge_frame(bridge_primer(true)).await.unwrap();
+    let subscriber = subscribe(&app, FakeSubscriber::default());
+    let (replies, reply) = replies();
+    let data = "A".repeat(recog_core::image_parts::MAX_FRAME_BYTES);
+    let raw = format!(
+        r#"{{"type": "copilot_chat_image_part", "request_id": "big", "index": 0, "seq": 0, "last": true, "data": "{data}"}}"#
+    );
+
+    handle_client_frame(&app.state, &raw, &reply).await;
+
+    assert!(subscriber.sent.lock().unwrap().is_empty());
+    let replies = replies.lock().unwrap();
+    assert_eq!(replies.len(), 1);
+    let reply = obj(&replies[0]);
+    assert_eq!(
+        (text(&reply, "type"), text(&reply, "status"), text(&reply, "request_id")),
+        ("copilot_status".into(), "error".into(), "big".into())
+    );
 }
 
 #[tokio::test]
@@ -254,6 +278,93 @@ async fn cached_primer_when_a_tab_connects_then_init_comes_first_and_the_primer_
 
     assert_eq!(text(&receive(&mut ws).await, "type"), "init");
     assert_eq!(receive(&mut ws).await, obj(&agent_state("online")));
+}
+
+fn bridge_primer(chat_images: bool) -> String {
+    format!(
+        r#"{{"type": "copilot_status", "status": "agent_state", "agent_state": "online", "chat_images": {chat_images}}}"#
+    )
+}
+
+#[tokio::test]
+async fn a_bridge_that_relays_images_when_a_tab_with_or_without_a_meeting_connects_then_init_says_so() {
+    let idle = App::new();
+    idle.state.on_bridge_frame(bridge_primer(true)).await.unwrap();
+    let mut idle_ws = connect(idle.serve().await, &[]).await.unwrap();
+    let busy = App::new();
+    busy.state.on_bridge_frame(bridge_primer(true)).await.unwrap();
+    active_meeting(&busy);
+    let mut busy_ws = connect(busy.serve().await, &[]).await.unwrap();
+
+    let idle_init = receive(&mut idle_ws).await;
+    let busy_init = receive(&mut busy_ws).await;
+
+    assert_eq!(text(&busy_init, "type"), "init");
+    assert_eq!(get(&idle_init, "chat_images"), &Value::Bool(true));
+    assert_eq!(get(&busy_init, "chat_images"), &Value::Bool(true));
+}
+
+#[tokio::test]
+async fn no_bridge_or_one_older_than_images_when_a_tab_connects_then_init_says_none_can_be_pasted() {
+    // an old bridge's golden recorder would write the parts it is sent
+    let unknown = App::new();
+    let old = App::new();
+    old.state.on_bridge_frame(agent_state("online")).await.unwrap();
+
+    let unknown_init = receive(&mut connect(unknown.serve().await, &[]).await.unwrap()).await;
+    let old_init = receive(&mut connect(old.serve().await, &[]).await.unwrap()).await;
+
+    assert_eq!(get(&unknown_init, "chat_images"), &Value::Bool(false));
+    assert_eq!(get(&old_init, "chat_images"), &Value::Bool(false));
+}
+
+#[tokio::test]
+async fn a_bridge_followed_by_an_older_one_when_a_tab_connects_then_init_says_none_can_be_pasted() {
+    let app = App::new();
+    app.state.on_bridge_frame(bridge_primer(true)).await.unwrap();
+    app.state.on_bridge_frame(agent_state("working")).await.unwrap();
+
+    let init = receive(&mut connect(app.serve().await, &[]).await.unwrap()).await;
+
+    assert_eq!(get(&init, "chat_images"), &Value::Bool(false));
+}
+
+#[tokio::test]
+async fn a_lost_bridge_link_when_a_tab_connects_then_neither_init_nor_the_kept_primer_says_images_can_be_pasted() {
+    let app = App::new();
+    app.state.on_bridge_frame(bridge_primer(true)).await.unwrap();
+    app.state.on_bridge_link_lost();
+    let mut ws = connect(app.serve().await, &[]).await.unwrap();
+
+    let init = receive(&mut ws).await;
+    let primer = receive(&mut ws).await;
+
+    assert_eq!(get(&init, "chat_images"), &Value::Bool(false));
+    assert_eq!(text(&primer, "agent_state"), "online");
+    assert_eq!(get(&primer, "chat_images"), &Value::Bool(false));
+}
+
+#[tokio::test]
+async fn an_older_bridge_when_parts_and_their_question_come_then_neither_relayed_and_the_question_told() {
+    // an older bridge's session recorder would write the parts down
+    let app = App::new();
+    app.state.on_bridge_frame(agent_state("online")).await.unwrap();
+    let subscriber = subscribe(&app, FakeSubscriber::default());
+    let (replies, reply) = replies();
+    let part = r#"{"type": "copilot_chat_image_part", "request_id": "q1", "index": 0, "seq": 0, "last": true, "data": "AAAA"}"#;
+    let question = r#"{"type": "copilot_chat_message", "request_id": "q1", "text": "", "image_count": 1}"#;
+    let plain = r#"{"type": "copilot_chat_message", "request_id": "q2", "text": "вопрос"}"#;
+
+    handle_client_frame(&app.state, part, &reply).await;
+    handle_client_frame(&app.state, question, &reply).await;
+    handle_client_frame(&app.state, plain, &reply).await;
+
+    assert_eq!(*subscriber.sent.lock().unwrap(), [plain]);
+    let replies = replies.lock().unwrap();
+    assert_eq!(replies.len(), 1);
+    let refusal = obj(&replies[0]);
+    assert_eq!((text(&refusal, "status"), text(&refusal, "request_id")), ("error".into(), "q1".into()));
+    assert!(text(&refusal, "message").contains("recog service restart"), "{refusal:?}");
 }
 
 #[tokio::test]

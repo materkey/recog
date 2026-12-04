@@ -83,6 +83,9 @@ pub(crate) struct Clients {
     pub supervisors: BTreeSet<ClientId>,
     /// `recog context screenshot` connections ([`crate::snapshot`]).
     pub requesters: BTreeSet<ClientId>,
+    /// Connections whose handshake carried an Origin: browser pages, whatever role
+    /// their frames claim.
+    pub pages: BTreeSet<ClientId>,
     pub timed_out: BTreeSet<ClientId>,
 }
 
@@ -124,6 +127,10 @@ pub(crate) struct State {
     pub snapshots_ended: std::collections::VecDeque<(String, f64)>,
     /// Screen share snapshots on their way, by request id.
     pub snapshots: IndexMap<String, crate::snapshot::Snapshot>,
+    /// Parts of images pasted into the Copilot chat on their way, by request id.
+    pub chat_images: IndexMap<String, crate::chat_images::ChatImages>,
+    /// Chat questions queued behind their parts, until sent.
+    pub chat_questions: Vec<crate::chat_images::ChatQuestion>,
     pub golden_clients: u64,
     pub last_debug_update: f64,
     pub running: bool,
@@ -260,6 +267,8 @@ impl Bridge {
             snapshot_capable: BTreeSet::new(),
             snapshots_ended: std::collections::VecDeque::new(),
             snapshots: IndexMap::new(),
+            chat_images: IndexMap::new(),
+            chat_questions: Vec::new(),
             golden_clients: 0,
             last_debug_update: 0.0,
             running: false,
