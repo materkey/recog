@@ -33,7 +33,7 @@ use crate::hooks::BoxFuture;
 use crate::obj;
 use crate::relay::{agent_state_frame, status_frame};
 
-const MAX_MESSAGE: usize = 1 << 20;
+const MAX_MESSAGE: usize = recog_core::image_parts::MAX_FRAME_BYTES;
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 
 type WsSink = SplitSink<WebSocketStream<TcpStream>, Message>;

@@ -46,7 +46,7 @@ pub const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const LOG_THROTTLE: Duration = Duration::from_secs(60);
 const PING_INTERVAL: Duration = Duration::from_secs(20);
-const MAX_MESSAGE: usize = 1 << 20;
+const MAX_MESSAGE: usize = recog_core::image_parts::MAX_FRAME_BYTES;
 
 /// Sends a raw frame upstream: true once it is written to the transport.
 pub trait RawSender: Send + Sync {

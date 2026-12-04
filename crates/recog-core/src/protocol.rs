@@ -52,6 +52,18 @@ pub const COPILOT_POLICY_UPDATED: &str = "copilot_policy_updated";
 pub const GET_RECENT_TRANSCRIPT_REQUEST: &str = "get_recent_transcript_request";
 pub const GET_RECENT_TRANSCRIPT_RESPONSE: &str = "get_recent_transcript_response";
 
+// A frame of each screen share, asked by `recog context screenshot` (the bridge's
+// `/snapshot` path) and answered in parts by the call's owner.
+pub const SCREEN_SHARE_SNAPSHOT_REQUEST: &str = "screen_share_snapshot_request";
+pub const SCREEN_SHARE_SNAPSHOT_PART: &str = "screen_share_snapshot_part";
+pub const SCREEN_SHARE_SNAPSHOT: &str = "screen_share_snapshot";
+/// The `capabilities` word of a `meeting_join` whose sender can answer a snapshot;
+/// spelt unlike any frame type, so a misspelling of either is caught.
+pub const CAPABILITY_SCREEN_SNAPSHOT: &str = "screen_snapshot";
+
+// Images pasted into the Copilot chat, sent in parts before their `copilot_chat_message`.
+pub const COPILOT_CHAT_IMAGE_PART: &str = "copilot_chat_image_part";
+
 // `status` words of `copilot_status` that the extension and the web UI act on.
 /// The frame carries the effective agent state in `agent_state`.
 pub const STATUS_AGENT_STATE: &str = "agent_state";
