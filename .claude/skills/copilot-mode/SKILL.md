@@ -71,6 +71,7 @@ The meeting closed. Stop polling. If you were in a long-poll loop, exit it (thre
 
 - **`send_copilot_message(kind, text, request_id?, meeting_id?)`**
   - `kind="reply"` answers a `copilot_user_message`. **MUST** echo the original `request_id`.
+  - A send with a `request_id` that already has its message is refused (`ok: false`); the channel remembers the last 256 such `request_id`s since it started. If you meant a newer question, send the answer with that question's `request_id`. A correction of an answer already sent goes as `kind="manual"` without `request_id` (a `proactive` one can be dropped by the mute and the cooldown).
   - `kind="proactive"` for unsolicited transcript-driven posts. `request_id` optional (server synthesizes).
   - `kind="manual"` for ad-hoc messages from the operator side (rare).
   - `meeting_id` should match the current meeting; the bridge drops cross-meeting replies.

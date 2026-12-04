@@ -7,6 +7,19 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-04
+
+### Changed
+
+- **A Copilot answer no longer shows up twice.** When the Copilot session
+  answered with the id of an earlier, already answered question, that answer
+  still reached the chat, and its resend with the right id showed it a second
+  time. The Copilot channel now refuses a second answer to a question it has
+  already answered (it remembers the last 256 answers since it started) and
+  tells the session so, and the answer reaches the chat once, with the question
+  it answers. After `git pull`: `cargo setup --no-extension`, then, outside a
+  call, `recog service restart`.
+
 ## 2026-12-03
 
 ### Changed

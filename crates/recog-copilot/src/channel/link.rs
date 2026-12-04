@@ -16,6 +16,10 @@ use tokio::sync::{Notify, oneshot};
 /// 15 s cadence, more than a polling Claude could miss before catching up.
 pub const EVENT_QUEUE_SIZE: usize = 50;
 
+/// How many answered requests the link remembers: far more than a meeting asks. An
+/// older request, or one answered before the channel started, can be answered again.
+const ANSWERS_KEPT: usize = 256;
+
 /// What a send returns when it fails: the error text the tool reports.
 pub type SendFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
@@ -42,6 +46,8 @@ struct State {
     socket: Option<Arc<dyn Socket>>,
     epoch: u64,
     pending: HashMap<String, oneshot::Sender<Answer>>,
+    /// The requests whose message reached the socket, oldest first.
+    answered: VecDeque<String>,
 }
 
 /// The bounded backlog of bridge → Claude events. On overflow the oldest
@@ -168,15 +174,51 @@ impl BridgeLink {
 
     /// `send(payload)`: `{"ok": true}`, or `{"ok": false, "error": ...}`.
     pub async fn send(&self, payload: &Map) -> Map {
-        let Some(socket) = self.state().socket.clone() else {
-            return result(false, Some("bridge not connected"));
+        let (socket, text) = match self.outgoing(payload) {
+            Ok(outgoing) => outgoing,
+            Err(refused) => return refused,
         };
-        let text = pyjson::dumps(&Value::Object(payload.clone()), None);
         let _guard = self.send_lock.lock().await;
-        match socket.send(text).await {
-            Ok(()) => result(true, None),
-            Err(error) => result(false, Some(&error)),
+        write(socket.as_ref(), text).await
+    }
+
+    /// `send` for the one message of `request_id`. A request that already has it is
+    /// refused: a Copilot that took an earlier question's id learns it before the user
+    /// sees the answer twice. The check and the record share the send lock, so two
+    /// sends of one request never both go out, and only a message that reached the
+    /// socket counts.
+    pub async fn send_answer(&self, request_id: &str, payload: &Map) -> Map {
+        let (socket, text) = match self.outgoing(payload) {
+            Ok(outgoing) => outgoing,
+            Err(refused) => return refused,
+        };
+        let _guard = self.send_lock.lock().await;
+        if self.state().answered.iter().any(|id| id == request_id) {
+            return result(
+                false,
+                Some(&format!(
+                    "request_id {request_id} already has a reply. If this answers a newer question, send it with \
+                     that question's request_id; a correction of the reply already sent goes as kind='manual' \
+                     without request_id."
+                )),
+            );
         }
+        let sent = write(socket.as_ref(), text).await;
+        if sent.get("ok") == Some(&Value::Bool(true)) {
+            let answered = &mut self.state().answered;
+            if answered.len() >= ANSWERS_KEPT {
+                answered.pop_front();
+            }
+            answered.push_back(request_id.to_owned());
+        }
+        sent
+    }
+
+    /// The socket of the connection the send is made on and the frame's text, taken
+    /// before the send waits its turn; the refusal while the bridge is down.
+    fn outgoing(&self, payload: &Map) -> Result<(Arc<dyn Socket>, String), Map> {
+        let socket = self.state().socket.clone().ok_or_else(|| result(false, Some("bridge not connected")))?;
+        Ok((socket, pyjson::dumps(&Value::Object(payload.clone()), None)))
     }
 
     /// Registers a request waiting for the bridge's answer.
@@ -209,6 +251,14 @@ impl BridgeLink {
     /// The privacy setting cannot be read.
     pub fn apply_privacy(&self, payload: &Map) -> Result<Map, PrivacyError> {
         self.privacy.lock().unwrap_or_else(PoisonError::into_inner).apply(payload)
+    }
+}
+
+/// Sends `text` on `socket`: `{"ok": true}`, or `{"ok": false, "error": ...}`.
+async fn write(socket: &dyn Socket, text: String) -> Map {
+    match socket.send(text).await {
+        Ok(()) => result(true, None),
+        Err(error) => result(false, Some(&error)),
     }
 }
 

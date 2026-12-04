@@ -82,6 +82,257 @@ async fn connected_link_when_send_copilot_message_called_then_bridge_gets_channe
 }
 
 #[tokio::test]
+async fn answered_question_when_a_new_answer_reuses_its_id_then_refused_until_sent_with_the_new_id() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    let socket = RecordingSocket::new();
+    link.set_socket(Some(socket.clone()));
+    let first = r#"{"kind": "reply", "text": "Ответ на первый вопрос", "request_id": "copilot_first"}"#;
+    assert_eq!(call_tool(&link, "send_copilot_message", first).await, (json!({"ok": true}), false));
+    // when
+    let wrong = r#"{"kind": "reply", "text": "Ответ на второй вопрос", "request_id": "copilot_first"}"#;
+    let refused = call_tool(&link, "send_copilot_message", wrong).await;
+    let right = r#"{"kind": "reply", "text": "Ответ на второй вопрос", "request_id": "copilot_second"}"#;
+    let delivered = call_tool(&link, "send_copilot_message", right).await;
+    // then
+    let refusal = "request_id copilot_first already has a reply. If this answers a newer question, send it with \
+                   that question's request_id; a correction of the reply already sent goes as kind='manual' without \
+                   request_id.";
+    assert_eq!(refused, (json!({"ok": false, "error": refusal}), false));
+    assert_eq!(delivered, (json!({"ok": true}), false));
+    let sent: Vec<(Value, Value)> = socket
+        .frames()
+        .iter()
+        .map(|frame| (frame.get("request_id").cloned().unwrap(), frame.get("text").cloned().unwrap()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (Value::from("copilot_first"), Value::from("Ответ на первый вопрос")),
+            (Value::from("copilot_second"), Value::from("Ответ на второй вопрос")),
+        ]
+    );
+}
+
+/// Fails its first send, as a socket closing mid-frame does, then delivers.
+#[derive(Default)]
+struct FailingOnceSocket {
+    sends: std::sync::atomic::AtomicUsize,
+}
+
+impl Socket for FailingOnceSocket {
+    fn send(&self, _text: String) -> recog_copilot::channel::link::SendFuture {
+        let first = self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        Box::pin(std::future::ready(if first { Err("connection reset".to_owned()) } else { Ok(()) }))
+    }
+}
+
+#[tokio::test]
+async fn reply_failing_in_the_socket_when_sent_again_then_delivered() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    let socket = Arc::new(FailingOnceSocket::default());
+    link.set_socket(Some(socket.clone()));
+    let reply = r#"{"kind": "reply", "text": "ответ", "request_id": "copilot_first"}"#;
+    let (failed, _) = call_tool(&link, "send_copilot_message", reply).await;
+    assert_eq!(failed, json!({"ok": false, "error": "connection reset"}));
+    // when
+    let (result, _) = call_tool(&link, "send_copilot_message", reply).await;
+    // then
+    assert_eq!(result, json!({"ok": true}));
+    assert_eq!(socket.sends.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// Holds its first send until `open` is notified, then ends it with `first_result`;
+/// delivers the rest at once.
+struct GatedSocket {
+    open: Arc<tokio::sync::Notify>,
+    sends: Arc<std::sync::atomic::AtomicUsize>,
+    first_result: Result<(), String>,
+}
+
+impl GatedSocket {
+    fn new(first_result: Result<(), String>) -> Self {
+        GatedSocket { open: Arc::default(), sends: Arc::default(), first_result }
+    }
+}
+
+impl Socket for GatedSocket {
+    fn send(&self, _text: String) -> recog_copilot::channel::link::SendFuture {
+        let first = self.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+        let (open, first_result) = (self.open.clone(), self.first_result.clone());
+        Box::pin(async move {
+            if first {
+                open.notified().await;
+                return first_result;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Polls `future` once: whether it is still waiting.
+async fn pending_once<F: std::future::Future + Unpin>(future: &mut F) -> bool {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut *future).poll(cx).is_pending())).await
+}
+
+/// Starts a reply on `link` that the socket holds, then polls `next` until it waits
+/// behind it.
+async fn behind_a_held_send<F: std::future::Future + Unpin>(
+    link: &Arc<BridgeLink>,
+    socket: &GatedSocket,
+    next: &mut F,
+) {
+    let held = r#"{"kind": "reply", "text": "ответ", "request_id": "copilot_first"}"#;
+    tokio::spawn({
+        let link = link.clone();
+        async move { call_tool(&link, "send_copilot_message", held).await }
+    });
+    assert!(wait_for(|| socket.sends.load(std::sync::atomic::Ordering::SeqCst) == 1).await);
+    assert!(pending_once(next).await, "the second send did not wait for the first");
+}
+
+/// Sends `reply` twice at once, the first held in the socket until the second waits
+/// behind it: the results of both and how many sends reached the socket.
+async fn two_sends_at_once(socket: GatedSocket, reply: &'static str) -> (serde_json::Value, serde_json::Value, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    let socket = Arc::new(socket);
+    link.set_socket(Some(socket.clone()));
+    let first = tokio::spawn({
+        let link = link.clone();
+        async move { call_tool(&link, "send_copilot_message", reply).await }
+    });
+    assert!(wait_for(|| socket.sends.load(std::sync::atomic::Ordering::SeqCst) == 1).await);
+    let mut second = Box::pin(call_tool(&link, "send_copilot_message", reply));
+    assert!(pending_once(&mut second).await, "the second send did not wait for the first");
+    socket.open.notify_one();
+    let (first, second) = (first.await.unwrap().0, second.await.0);
+    (first, second, socket.sends.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// A `tool` call made while another send held the socket, then the bridge reconnected
+/// before it went out: its result, the sends on the old socket and the frames on the new.
+async fn sent_across_a_reconnect(tool: &'static str, arguments: &'static str) -> (serde_json::Value, usize, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    let old = Arc::new(GatedSocket::new(Ok(())));
+    link.set_socket(Some(old.clone()));
+    let mut queued = Box::pin(call_tool(&link, tool, arguments));
+    behind_a_held_send(&link, &old, &mut queued).await;
+    link.set_socket(None);
+    let new = RecordingSocket::new();
+    link.set_socket(Some(new.clone()));
+    old.open.notify_one();
+    let result = queued.await.0;
+    (result, old.sends.load(std::sync::atomic::Ordering::SeqCst), new.frames().len())
+}
+
+#[tokio::test]
+async fn answer_waiting_behind_another_send_when_the_bridge_reconnects_then_sent_on_its_own_connection() {
+    // when
+    let sent = sent_across_a_reconnect(
+        "send_copilot_message",
+        r#"{"kind": "reply", "text": "ответ", "request_id": "copilot_second"}"#,
+    )
+    .await;
+    // then
+    assert_eq!(sent, (json!({"ok": true}), 2, 0));
+}
+
+#[tokio::test]
+async fn status_waiting_behind_another_send_when_the_bridge_reconnects_then_sent_on_its_own_connection() {
+    // when
+    let sent =
+        sent_across_a_reconnect("set_copilot_status", r#"{"request_id": "copilot_second", "status": "working"}"#).await;
+    // then
+    assert_eq!(sent, (json!({"ok": true}), 2, 0));
+}
+
+#[tokio::test]
+async fn two_sends_of_one_answer_when_the_first_fails_in_the_socket_then_the_second_delivered() {
+    // given
+    let socket = GatedSocket::new(Err("connection reset".to_owned()));
+    let reply = r#"{"kind": "reply", "text": "ответ", "request_id": "copilot_first"}"#;
+    // when
+    let (first, second, sends) = two_sends_at_once(socket, reply).await;
+    // then
+    assert_eq!(first, json!({"ok": false, "error": "connection reset"}));
+    assert_eq!(second, json!({"ok": true}));
+    assert_eq!(sends, 2);
+}
+
+#[tokio::test]
+async fn two_sends_of_one_answer_when_the_first_is_delivered_then_the_second_refused() {
+    // given
+    let socket = GatedSocket::new(Ok(()));
+    let reply = r#"{"kind": "reply", "text": "ответ", "request_id": "copilot_first"}"#;
+    // when
+    let (first, second, sends) = two_sends_at_once(socket, reply).await;
+    // then
+    assert_eq!(first, json!({"ok": true}));
+    assert_eq!(second["ok"], json!(false));
+    assert_eq!(sends, 1);
+}
+
+#[tokio::test]
+async fn full_answer_history_when_a_send_fails_then_the_oldest_answer_still_refused() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    link.set_socket(Some(RecordingSocket::new()));
+    for n in 0..256 {
+        let reply = format!(r#"{{"kind": "reply", "text": "ответ", "request_id": "copilot_{n}"}}"#);
+        assert_eq!(call_tool(&link, "send_copilot_message", &reply).await.0, json!({"ok": true}));
+    }
+    link.set_socket(None);
+    let lost = r#"{"kind": "reply", "text": "ответ", "request_id": "copilot_new"}"#;
+    assert_eq!(call_tool(&link, "send_copilot_message", lost).await.0["ok"], json!(false));
+    link.set_socket(Some(RecordingSocket::new()));
+    // when
+    let again = r#"{"kind": "reply", "text": "ответ", "request_id": "copilot_0"}"#;
+    let (result, _) = call_tool(&link, "send_copilot_message", again).await;
+    // then
+    assert_eq!(result["ok"], json!(false));
+    assert!(result["error"].as_str().unwrap().starts_with("request_id copilot_0 already has a reply."));
+}
+
+#[tokio::test]
+async fn reply_lost_with_the_bridge_when_sent_again_then_delivered() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    let reply = r#"{"kind": "reply", "text": "ответ", "request_id": "copilot_first"}"#;
+    let (lost, _) = call_tool(&link, "send_copilot_message", reply).await;
+    assert_eq!(lost, json!({"ok": false, "error": "bridge not connected"}));
+    let socket = RecordingSocket::new();
+    link.set_socket(Some(socket.clone()));
+    // when
+    let (result, _) = call_tool(&link, "send_copilot_message", reply).await;
+    // then
+    assert_eq!(result, json!({"ok": true}));
+    assert_eq!(socket.frames().len(), 1);
+}
+
+#[tokio::test]
+async fn proactive_messages_without_request_id_when_sent_twice_then_both_delivered() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    let socket = RecordingSocket::new();
+    link.set_socket(Some(socket.clone()));
+    let note = r#"{"kind": "proactive", "text": "Вас упомянули"}"#;
+    // when
+    let first = call_tool(&link, "send_copilot_message", note).await;
+    let second = call_tool(&link, "send_copilot_message", note).await;
+    // then
+    assert_eq!((first.0, second.0), (json!({"ok": true}), json!({"ok": true})));
+    assert_eq!(socket.frames().len(), 2);
+}
+
+#[tokio::test]
 async fn blocked_send_when_get_recent_transcript_cancelled_then_pending_is_cleaned() {
     // given
     let dir = tempfile::tempdir().unwrap();

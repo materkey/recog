@@ -139,8 +139,8 @@ async fn send_copilot_message(link: &BridgeLink, args: &Map) -> Map {
     }
     // The bridge requires a non-empty request id on every reply frame; proactive and
     // manual sends have no user request to correlate, so they get a synthetic one.
-    let request_id =
-        non_empty_str(args.get("request_id")).map_or_else(|| format!("proactive_{}", short_id()), str::to_owned);
+    let given = non_empty_str(args.get("request_id"));
+    let request_id = given.map_or_else(|| format!("proactive_{}", short_id()), str::to_owned);
     let mut frame = Map::new();
     frame.insert("type", Value::from(protocol::COPILOT_CHANNEL_REPLY));
     frame.insert("request_id", Value::from(request_id));
@@ -148,7 +148,10 @@ async fn send_copilot_message(link: &BridgeLink, args: &Map) -> Map {
     frame.insert("text", text.clone());
     frame.insert("meeting_id", args.get("meeting_id").cloned().unwrap_or(Value::Null));
     frame.insert("created_at", Value::Float(now_ms()));
-    link.send(&frame).await
+    match given {
+        Some(request_id) => link.send_answer(request_id, &frame).await,
+        None => link.send(&frame).await,
+    }
 }
 
 async fn set_copilot_status(link: &BridgeLink, args: &Map) -> Map {
