@@ -19,6 +19,7 @@
     const PREPARING = ImageParts.PASTE_ERRORS.preparing;
 
     const state = {
+        webSupportsImages: false,
         attachments: [],
         // The live stream's init said its services relay pasted images.
         allowed: false,
@@ -39,8 +40,13 @@
         },
     };
 
+    function onInit(allowed) {
+        state.webSupportsImages = typeof allowed === 'boolean';
+        setAllowed(allowed);
+    }
+
     function setAllowed(allowed) {
-        state.allowed = allowed === true;
+        state.allowed = state.webSupportsImages && allowed === true;
     }
 
     // On the field itself: it moves with the panel into the floating window.
@@ -133,7 +139,7 @@
 
     root.CopilotImages = {
         ECHO_TIMEOUT_MS, STALE_SERVICES, NOT_RELAYED, LOST, PREPARING,
-        setAllowed,
+        onInit, setAllowed,
         allowed: () => state.allowed,
         count: () => state.attachments.length,
         preparing: () => ImageParts.preparing(state.attachments),

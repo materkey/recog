@@ -844,7 +844,7 @@ const views = {
             this.currentMeeting = msg.meeting;
             this.segments = msg.segments || [];
             this.refineEnabled = msg.refine_enabled === true;
-            CopilotImages.setAllowed(msg.chat_images);
+            CopilotImages.onInit(msg.chat_images);
             // Do NOT clear pendingRefines here: a `transcript_refine`
             // forwarded by the bridge can arrive BEFORE the init
             // handshake completes. Clearing would drop that update,

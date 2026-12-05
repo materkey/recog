@@ -144,10 +144,11 @@ test('a frontend service older than the page - image pasted - refused with how t
     assert.match(p.bubbles().at(-1), /recog service restart/);
 });
 
-test('a reconnect to a service without chat_images - image pasted - refused', async () => {
+test('a reconnect to an old web service with a new bridge - image pasted - refused', async () => {
     const p = livePage();
 
     p.socket.receive({ type: 'init', meeting: null, segments: [] });
+    p.socket.receive({ type: 'copilot_status', status: 'agent_state', agent_state: 'online', chat_images: true });
     p.paste([['file', 'image/png']]);
     await p.settle();
 

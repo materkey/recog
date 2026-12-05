@@ -7,6 +7,14 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-05
+
+### Changed
+
+- The Copilot web panel now detects an older web service even after the bridge
+  has been updated. If the service cannot forward pictures, pasting one shows
+  the update instructions immediately.
+
 ## 2026-12-04
 
 ### Changed
