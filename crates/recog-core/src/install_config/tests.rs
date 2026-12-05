@@ -174,6 +174,15 @@ fn claude_command_when_parsing_then_one_literal_executable_name_is_preserved() {
 }
 
 #[test]
+fn configured_launcher_when_overridden_by_the_environment_then_the_whole_path_is_used() {
+    let file = parse("[copilot]\nclaude_command = 'claude'").unwrap();
+    let key = "RECOG_COPILOT_CLAUDE_COMMAND";
+    let (resolved, overridden) = with_environment(&file, &environ(&[(key, "/my commands/astra")])).unwrap();
+    assert_eq!(resolved.copilot.claude_command, "/my commands/astra");
+    assert_eq!(overridden, vec![key]);
+}
+
+#[test]
 fn local_model_when_parsing_and_overlaying_then_only_supported_versions_are_accepted() {
     let key = "RECOG_ASR_MODEL";
     let file = parse("[asr]\nmodel = 'gigaam-v4'").unwrap();

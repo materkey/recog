@@ -689,8 +689,12 @@ fn environment_value(setting: &Setting, environ: &Environ) -> Result<Option<Sett
     if raw.is_empty() {
         return Ok(None);
     }
+    parse_environment_value(setting, raw).map(Some)
+}
+
+fn parse_environment_value(setting: &Setting, raw: &str) -> Result<SettingValue, String> {
     let name = setting.env;
-    let value = match setting.kind {
+    match setting.kind {
         Kind::AsrModel => AsrModel::parse(raw, name),
         Kind::Flag => environment_flag(name, raw),
         Kind::Integer => environment_integer(name, raw),
@@ -700,8 +704,7 @@ fn environment_value(setting: &Setting, environ: &Environ) -> Result<Option<Sett
         Kind::List => Ok(SettingValue::List(
             raw.split(',').map(py::strip).filter(|item| !item.is_empty()).map(str::to_owned).collect(),
         )),
-    }?;
-    Ok(Some(value))
+    }
 }
 
 fn environment_flag(name: &str, raw: &str) -> Result<SettingValue, String> {
