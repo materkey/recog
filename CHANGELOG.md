@@ -11,6 +11,7 @@ reasoning.
 
 ### Changed
 
+- Set `[copilot] claude_command` in `config.toml` to run meeting and foreground Copilot sessions with a different Claude Code executable. The default is `claude`. After updating, run `cargo setup` and restart the Copilot supervisor outside a call.
 - The Copilot web panel now detects an older web service even after the bridge
   has been updated. If the service cannot forward pictures, pasting one shows
   the update instructions immediately.

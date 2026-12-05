@@ -148,8 +148,12 @@ pub fn cli_found(name: &str) -> bool {
 /// [`cli_found`], where a Claude Code too old for the session's limits counts as
 /// missing, so the Copilot's order goes on to the next provider.
 pub fn cli_installed(name: &str) -> bool {
-    recog_ai::provider::resolve_cli(name, &recog_ai::provider::CliEnv::from_process())
-        .is_ok_and(|cli| name != "claude" || outdated_version_of_file(&cli).is_none())
+    installed_command(name, name, false)
+}
+
+fn installed_command(provider: &str, command: &str, unrestricted: bool) -> bool {
+    recog_ai::provider::resolve_cli(command, &recog_ai::provider::CliEnv::from_process())
+        .is_ok_and(|cli| provider != "claude" || unrestricted || outdated_version_of_file(&cli).is_none())
 }
 
 /// What tells one program file from another: where its name leads, when it was
@@ -305,8 +309,13 @@ impl ClaudeLimits {
 ///
 /// # Errors
 /// Also when that Claude Code is older than [`CLAUDE_MIN_VERSION`].
-pub fn install_limits(repo_root: &Path, data_dir: &Path, claude_home: &Path) -> Result<ClaudeLimits, Error> {
-    let cli = recog_ai::provider::resolve_cli("claude", &recog_ai::provider::CliEnv::from_process()).ok();
+pub fn install_limits(
+    command: &str,
+    repo_root: &Path,
+    data_dir: &Path,
+    claude_home: &Path,
+) -> Result<ClaudeLimits, Error> {
+    let cli = recog_ai::provider::resolve_cli(command, &recog_ai::provider::CliEnv::from_process()).ok();
     if let Some(found) = cli.as_deref().and_then(outdated_version) {
         let (major, minor, patch) = CLAUDE_MIN_VERSION;
         return Err(Error(format!(
@@ -477,6 +486,7 @@ fn write_private(dir: &Path, settings: &Json) -> Result<PathBuf, Error> {
 /// before it had any: with every tool of Claude Code and the person's own settings,
 /// their permission mode among them.
 pub fn claude_arguments(
+    command: &str,
     settings: &dyn CopilotSettings,
     url: &str,
     limits: Option<&ClaudeLimits>,
@@ -486,7 +496,7 @@ pub fn claude_arguments(
     if !task.enabled {
         return Err(Error(DISABLED.to_owned()));
     }
-    let mut args = vec!["claude".to_owned(), "--agent".into(), "copilot-session".into(), "--model".into(), task.model];
+    let mut args = vec![command.to_owned(), "--agent".into(), "copilot-session".into(), "--model".into(), task.model];
     if !task.claude_effort.is_empty() {
         args.extend(["--effort".to_owned(), task.claude_effort]);
     }
@@ -522,6 +532,7 @@ fn limit_arguments(limits: &ClaudeLimits) -> Vec<String> {
 pub struct TmuxRunner<C: CommandRunner> {
     pub repo_root: PathBuf,
     pub mcp_url: String,
+    pub claude_command: String,
     run: C,
     pub socket_name: String,
     session_name: RefCell<String>,
@@ -549,6 +560,7 @@ impl<C: CommandRunner> TmuxRunner<C> {
         TmuxRunner {
             repo_root: repo_root.into(),
             mcp_url: mcp_url.to_owned(),
+            claude_command: "claude".into(),
             run,
             socket_name: TMUX_SOCKET.to_owned(),
             session_name: RefCell::new(TMUX_SESSION.to_owned()),
@@ -592,10 +604,15 @@ impl<C: CommandRunner> TmuxRunner<C> {
                  Code and your own Claude Code settings",
                 log::SUPERVISOR_PREFIX
             ));
-            return;
+        } else {
+            let (root, data_dir, home) = (repo_root.to_owned(), data_dir.to_owned(), claude_home.to_owned());
+            let command = self.claude_command.clone();
+            self.claude_limits = Some(Box::new(move || install_limits(&command, &root, &data_dir, &home)));
         }
-        let (root, data_dir, home) = (repo_root.to_owned(), data_dir.to_owned(), claude_home.to_owned());
-        self.claude_limits = Some(Box::new(move || install_limits(&root, &data_dir, &home)));
+        let command = self.claude_command.clone();
+        self.cli_installed = Box::new(move |provider| {
+            installed_command(provider, if provider == "claude" { &command } else { provider }, unrestricted)
+        });
     }
 
     /// Binds the runner to another default session name (the constructor argument of
@@ -698,7 +715,12 @@ impl<C: CommandRunner> TmuxRunner<C> {
     /// daemon's pushes reach the TUI.
     pub fn build_claude_command(&self) -> Result<String, Error> {
         let limits = self.claude_limits.as_ref().map(|limits| limits()).transpose()?;
-        Ok(py::shlex_join(&claude_arguments(self.settings.as_ref(), &self.mcp_url, limits.as_ref())?))
+        Ok(py::shlex_join(&claude_arguments(
+            &self.claude_command,
+            self.settings.as_ref(),
+            &self.mcp_url,
+            limits.as_ref(),
+        )?))
     }
 
     /// The session's program: the first provider of the Copilot's order whose CLI is

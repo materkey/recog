@@ -31,6 +31,7 @@ fn command(binary: &str, dir: &Path) -> Command {
         .env_remove("RECOG_COPILOT_AUTOSPAWN")
         .env_remove("RECOG_COPILOT_GRACE_S")
         .env_remove("RECOG_COPILOT_MCP_URL")
+        .env_remove("RECOG_COPILOT_CLAUDE_COMMAND")
         .env_remove("RECOG_COPILOT_CLAUDE_UNRESTRICTED")
         .stdin(Stdio::null());
     command
@@ -211,6 +212,23 @@ fn foreground_copilot_when_started_then_claude_runs_in_the_checkout_and_owns_the
     assert_eq!(settings.as_object().unwrap().len(), 3, "{settings}");
     assert!(stdout.contains("--strict-mcp-config\n--mcp-config\n"));
     assert!(stdout.ends_with("server:copilot\n"));
+}
+
+#[test]
+fn configured_relative_path_when_foreground_starts_then_the_launcher_receives_the_session_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = command(SUPERVISOR, dir.path());
+    let repo = dir.path().join("repo");
+    fake_claude(&repo, "2.1.334");
+    std::fs::rename(repo.join("claude"), repo.join("Claude's launcher")).unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "[copilot]\nclaude_command = \"./Claude's launcher\"\n").unwrap();
+    common::pre_change_settings(&dir.path().join("data"));
+    let output = cmd.env("RECOG_CONFIG_FILE", config).args(["foreground", "--repo-root"]).arg(repo).output().unwrap();
+    assert_eq!(output.status.code(), Some(17), "{}", text(&output.stderr));
+    let args = text(&output.stdout);
+    assert!(args.contains("--permission-mode\ndontAsk\n"));
+    assert!(args.ends_with("server:copilot\n"));
 }
 
 #[test]

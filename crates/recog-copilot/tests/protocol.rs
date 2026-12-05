@@ -339,7 +339,8 @@ async fn conference_meeting(implementation: Implementation) -> Vec<Vec<String>> 
         created[..9],
         ["tmux", "-L", "recog-copilot", "new-session", "-d", "-s", "copilot", "-c", repo.as_str()]
     );
-    assert!(created[9].starts_with("claude --agent copilot-session --model claude-opus-5-5 "), "{}", created[9]);
+    let prefix = format!("{} --agent copilot-session --model claude-opus-5-5 ", rig.path("bin/claude").display());
+    assert!(created[9].starts_with(&prefix), "{}", created[9]);
     assert!(created[9].contains(" --tools Read,Grep,Glob,Skill --permission-mode dontAsk "), "{}", created[9]);
     // with the limits of this installation: its data and the Claude Code directory
     // closed, and the session's settings file written
@@ -419,9 +420,34 @@ async fn unrestricted_claude_when_a_session_is_spawned_then_it_is_an_ordinary_cl
     rig.wait_calls("new-session", 1).await;
     // then: no limiting argument, and the log says what the session starts with
     let command = &rig.verb_calls("new-session")[0][9];
-    assert!(command.starts_with("claude --agent copilot-session --model claude-opus-5-5 "), "{command}");
+    let prefix = format!("{} --agent copilot-session --model claude-opus-5-5 ", rig.path("bin/claude").display());
+    assert!(command.starts_with(&prefix), "{command}");
     assert!(!command.contains("--tools") && !command.contains("--setting-sources"), "{command}");
     assert!(rig.log().contains("RECOG_COPILOT_CLAUDE_UNRESTRICTED is on"), "{}", rig.log());
+}
+
+#[tokio::test]
+async fn configured_launcher_when_a_meeting_starts_then_discovery_and_the_shell_use_that_one_executable() {
+    let mut rig = Rig::new(Implementation::Rust).await;
+    rig.install_claude_and_codex("2.1.100");
+    let bin = rig.path("home/.local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    common::claude_answering(&bin, "2.1.334 (Claude Code)");
+    let name = "Copilot's Claude $launcher";
+    let launcher = bin.join(name);
+    std::fs::rename(bin.join("claude"), &launcher).unwrap();
+    rig.start(&[("RECOG_COPILOT_CLAUDE_COMMAND", name), ("RECOG_COPILOT_GRACE_S", "1")]);
+    let mut bridge = rig.connection().await;
+    bridge.next().await;
+    bridge.send(json!({"type":"meeting_started","meeting_id":"A","meeting_title":"Standup"}));
+    rig.wait_calls("new-session", 1).await;
+    let command = &rig.verb_calls("new-session")[0][9];
+    let output = std::process::Command::new("/bin/sh").args(["-c", command]).current_dir(rig.repo()).output().unwrap();
+    assert_eq!(output.status.code(), Some(17), "{command}");
+    let args = String::from_utf8(output.stdout).unwrap();
+    assert!(args.contains("--agent\ncopilot-session\n"));
+    assert!(args.contains("--strict-mcp-config\n--mcp-config\n"));
+    assert!(args.ends_with("server:copilot\n"));
 }
 
 #[tokio::test]

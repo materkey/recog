@@ -158,7 +158,19 @@ fn setting_keys_when_naming_a_variable_then_its_table_and_key_are_given() {
     assert_eq!(setting_key("CODEX_MODEL").as_deref(), Some("[ai] codex_model"));
     let unrestricted = setting_key("RECOG_COPILOT_CLAUDE_UNRESTRICTED");
     assert_eq!(unrestricted.as_deref(), Some("[copilot] claude_unrestricted"));
-    assert_eq!(all_settings().count(), 31);
+    assert_eq!(setting_key("RECOG_COPILOT_CLAUDE_COMMAND").as_deref(), Some("[copilot] claude_command"));
+    assert_eq!(all_settings().count(), 32);
+}
+
+#[test]
+fn claude_command_when_parsing_then_one_literal_executable_name_is_preserved() {
+    assert_eq!(parse("").unwrap().copilot.claude_command, "claude");
+    assert_eq!(
+        parse("[copilot]\nclaude_command = '/my commands/claude'").unwrap().copilot.claude_command,
+        "/my commands/claude"
+    );
+    assert!(parse("[copilot]\nclaude_command = ' '").is_err());
+    assert!(parse("[copilot]\nclaude_command = ['claude', '--model']").is_err());
 }
 
 #[test]

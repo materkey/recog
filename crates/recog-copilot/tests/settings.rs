@@ -215,7 +215,7 @@ fn unrestricted_claude_asked_through_the_checkout_dotenv_when_settings_load_then
 
     // given: `.env` pointing at a configuration file that asks for it
     let other = dir.path().join("other.toml");
-    std::fs::write(&other, "[copilot]\nclaude_unrestricted = true\n").unwrap();
+    std::fs::write(&other, "[copilot]\nclaude_unrestricted = true\nclaude_command = '/test/launcher'\n").unwrap();
     std::fs::write(dir.path().join(".env"), format!("RECOG_CONFIG_FILE={}\n", other.display())).unwrap();
     let home = ("HOME".to_owned(), dir.path().join("home").display().to_string());
     // when
@@ -228,6 +228,8 @@ fn unrestricted_claude_asked_through_the_checkout_dotenv_when_settings_load_then
     // then: only the file the service's own environment names counts
     assert!(!through_dotenv.claude_unrestricted);
     assert!(named_by_the_service.claude_unrestricted);
+    assert_ne!(through_dotenv.claude_command, "/test/launcher");
+    assert_eq!(named_by_the_service.claude_command, "/test/launcher");
 }
 
 /// A Copilot task with the shipped provider order and Codex settings.

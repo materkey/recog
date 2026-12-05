@@ -83,10 +83,10 @@ fn foreground(repo_root: &Path, settings: config::Settings) -> String {
     let limits = if settings.claude_unrestricted {
         Ok(None)
     } else {
-        tmux::install_limits(repo_root, &settings.data_dir, &settings.claude_home).map(Some)
+        tmux::install_limits(&settings.claude_command, repo_root, &settings.data_dir, &settings.claude_home).map(Some)
     };
     limits
-        .and_then(|limits| tmux::claude_arguments(&ai, &settings.mcp_url, limits.as_ref()))
+        .and_then(|limits| tmux::claude_arguments(&settings.claude_command, &ai, &settings.mcp_url, limits.as_ref()))
         .map_or_else(|error| error.to_string(), |argv| exec_claude(repo_root, &argv, &settings.from_dotenv))
 }
 
@@ -116,6 +116,7 @@ fn build(bridge_url: &str, repo_root: &Path, settings: &config::Settings) -> Rc<
     let ai_settings = Rc::new(AiSettingsFile::new(&settings.data_dir, settings.legacy.clone()));
     let process = ProcessRunner { extra_env: settings.from_dotenv.clone() };
     let mut runner = TmuxRunner::new(process, ai_settings.clone(), repo_root, &settings.mcp_url);
+    runner.claude_command = settings.claude_command.clone();
     runner.use_systemd_run = tmux::linux_session_manager();
     runner.session_env = settings.session_env.clone();
     runner.limit_claude_as_installed(

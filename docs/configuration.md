@@ -43,12 +43,16 @@ reported on stderr at every start (`recog: RECOG_COPILOT_AUTOSPAWN from the
 environment or .env overrides [copilot] autospawn of config.toml`): delete
 the line from `.env`, since the file's value does nothing until then.
 
-One setting is not taken from `.env`: `[copilot] claude_unrestricted`
-(`RECOG_COPILOT_CLAUDE_UNRESTRICTED`), which starts the Copilot's Claude
-session without its limits ([Copilot](usage.md#copilot)). Its line in `.env`
-is ignored with a notice, whatever its value, and so is the key in a
-configuration file that `.env` names with `RECOG_CONFIG_FILE`. Set it in
-`config.toml` or in the service's own environment.
+Set these Copilot options in the installation's `config.toml` or the service environment.
+The supervisor ignores them in the checkout's `.env` and in a configuration file
+that `.env` selects through `RECOG_CONFIG_FILE`.
+
+- `[copilot] claude_command` (`RECOG_COPILOT_CLAUDE_COMMAND`) selects one Claude Code
+  executable for meeting sessions and `recog copilot`. The default is `claude`.
+  A name uses the usual executable search. A path containing a slash is absolute
+  or relative to the checkout. Spaces are part of the executable name.
+- `[copilot] claude_unrestricted` (`RECOG_COPILOT_CLAUDE_UNRESTRICTED`) starts
+  the Claude session without its limits ([Copilot](usage.md#copilot)).
 
 `recog_core::install_config` loads `.env`, reads the file, lays the environment
 over it once at startup and gives the typed result (`config.asr.backend`,

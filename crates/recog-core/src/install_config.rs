@@ -42,6 +42,7 @@ pub const CONFIGURABLE_PLATFORMS: [&str; 2] = ["jitsi", "matrix"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     AsrModel,
+    Executable,
     Flag,
     Integer,
     Number,
@@ -276,6 +277,7 @@ section!(
         /// every tool and the person's own settings, instead of one that can only read
         /// the checkout.
         claude_unrestricted: bool = ("RECOG_COPILOT_CLAUDE_UNRESTRICTED", Flag, false),
+        claude_command: String = ("RECOG_COPILOT_CLAUDE_COMMAND", Executable, "claude".into()),
         /// No effect: the supervisor and the channel are recog-copilot's binaries.
         runtime: String = ("RECOG_COPILOT_RUNTIME", Text, "rust".into()),
     }
@@ -583,10 +585,18 @@ fn file_value(kind: Kind, value: &Doc, name: &str) -> Result<SettingValue, Strin
         (Kind::Number, Doc::Int(n)) => Ok(SettingValue::Number(*n as f64)),
         (Kind::Number, Doc::Float(x)) => Ok(SettingValue::Number(*x)),
         (Kind::AsrModel, Doc::Str(s)) => AsrModel::parse(s, name),
+        (Kind::Executable, Doc::Str(s)) => executable_name(s, name),
         (Kind::Text, Doc::Str(s)) => Ok(SettingValue::Text(s.clone())),
         (Kind::List, Doc::Array(items)) => string_list(items, name).map(SettingValue::List),
         _ => Err(wrong_type(name)),
     }
+}
+
+fn executable_name(value: &str, name: &str) -> Result<SettingValue, String> {
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err(format!("{name} must name one executable"));
+    }
+    Ok(SettingValue::Text(value.to_owned()))
 }
 
 fn wrong_type(name: &str) -> String {
@@ -685,6 +695,7 @@ fn environment_value(setting: &Setting, environ: &Environ) -> Result<Option<Sett
         Kind::Flag => environment_flag(name, raw),
         Kind::Integer => environment_integer(name, raw),
         Kind::Number => py::parse_float(raw).map(SettingValue::Number).map_err(|e| format!("{name}: {e}")),
+        Kind::Executable => executable_name(raw, name),
         Kind::Text => Ok(SettingValue::Text(raw.to_owned())),
         Kind::List => Ok(SettingValue::List(
             raw.split(',').map(py::strip).filter(|item| !item.is_empty()).map(str::to_owned).collect(),
@@ -870,8 +881,8 @@ pub fn load_dotenv(env_path: &Path, environ: &mut Environ) {
 
 /// Settings the repository's `.env` does not set, whatever it holds for them: only
 /// `config.toml` and the process's own environment do. The Copilot's supervisor reads
-/// this one without a `config.toml` that `.env` names either.
-const NOT_FROM_DOTENV: [&str; 1] = ["RECOG_COPILOT_CLAUDE_UNRESTRICTED"];
+/// these without a `config.toml` that `.env` names either.
+const NOT_FROM_DOTENV: [&str; 2] = ["RECOG_COPILOT_CLAUDE_UNRESTRICTED", "RECOG_COPILOT_CLAUDE_COMMAND"];
 
 /// The installation settings as recog's processes get them: the repository's `.env`
 /// into `environ` (unset variables only, and none of [`NOT_FROM_DOTENV`]), then the

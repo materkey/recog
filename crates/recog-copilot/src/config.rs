@@ -54,6 +54,8 @@ pub struct Settings {
     /// Whether the Claude session starts without its limits, as an ordinary Claude
     /// Code session (`[copilot] claude_unrestricted`).
     pub claude_unrestricted: bool,
+    /// The executable shared by discovery, version checks and both launch modes.
+    pub claude_command: String,
     pub data_dir: PathBuf,
     /// The person's own Claude Code directory: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
     pub claude_home: PathBuf,
@@ -82,11 +84,20 @@ pub fn load(repo_root: &Path, env: Env) -> Result<Settings, String> {
         .iter()
         .filter_map(|key| environ.get(*key).filter(|v| !v.is_empty()).map(|v| ((*key).to_owned(), v.clone())))
         .collect();
+    let trusted = trusted_copilot(repo_root, &env.vars, config.copilot.claude_unrestricted);
+    let command = trusted.claude_command;
+    let claude_command = if command.contains('/') {
+        repo_root.join(command).display().to_string()
+    } else {
+        let search = recog_ai::provider::CliEnv::from_pairs(env.vars.clone());
+        recog_ai::provider::resolve_cli(&command, &search).map_or(command, |path| path.display().to_string())
+    };
     Ok(Settings {
         autospawn: config.copilot.autospawn,
         grace_s: config.copilot.grace_s,
         mcp_url: config.copilot.mcp_url,
-        claude_unrestricted: claude_unrestricted(repo_root, &env.vars, config.copilot.claude_unrestricted),
+        claude_unrestricted: trusted.claude_unrestricted,
+        claude_command,
         data_dir,
         claude_home: claude_home(&environ),
         legacy,
@@ -95,18 +106,20 @@ pub fn load(repo_root: &Path, env: Env) -> Result<Settings, String> {
     })
 }
 
-/// Whether the installation asks for the Claude session without its limits, read
-/// without the checkout's `.env`: the loader already drops a line of that file, and
-/// here a `config.toml` it points at does not turn the limits off either. The switch
-/// hands the session the person's own permission mode, so it stays in their
-/// configuration and the service's environment.
-fn claude_unrestricted(repo_root: &Path, own: &install_config::Environ, with_dotenv: bool) -> bool {
+/// Only the installation or the service environment can select a program or relax
+/// its permissions. Ignore both settings in a config named by the checkout's `.env`.
+fn trusted_copilot(
+    repo_root: &Path,
+    own: &install_config::Environ,
+    with_dotenv: bool,
+) -> install_config::CopilotSettings {
     let file = install_config::config_path(repo_root, own);
     let legacy = install_config::legacy_hosts_path(repo_root, own);
     let asked = install_config::load_install_config(&file, &legacy, &mut |_| {})
         .and_then(|config| install_config::with_environment(&config, own))
-        .is_ok_and(|(config, _)| config.copilot.claude_unrestricted);
-    if with_dotenv && !asked {
+        .map(|(config, _)| config.copilot)
+        .unwrap_or_default();
+    if with_dotenv && !asked.claude_unrestricted {
         log::line(
             "recog: claude_unrestricted of a configuration file the checkout's .env names is ignored; name that \
              file in the service's environment",

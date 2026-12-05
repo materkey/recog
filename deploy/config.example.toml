@@ -98,6 +98,8 @@
 # it a chat message it cannot tell from yours. Unlike the other settings,
 # this one is not read from the checkout's .env.
 # claude_unrestricted = false
+# Claude Code executable for Copilot sessions (one program name or path).
+# claude_command = "claude"
 # RECOG_COPILOT_RUNTIME: no effect, the supervisor and the channel are always
 # bin/recog-copilot-*; still accepted from older configurations.
 # runtime = "rust"
