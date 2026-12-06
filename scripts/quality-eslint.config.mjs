@@ -37,6 +37,8 @@ export default [
         // webpack.DefinePlugin constants.
         __RECOG_CONFERENCE_HOSTS__: 'readonly',
         __RECOG_RUNTIME_VERSION__: 'readonly',
+        __RECOG_EXTENSION_BUILD__: 'readonly',
+        __RECOG_EXTENSION_NAME__: 'readonly',
       },
     },
   },

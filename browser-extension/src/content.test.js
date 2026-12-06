@@ -50,6 +50,10 @@ describe('content script', () => {
     expect(injected.dataset.recogPlatform).toBe('matrix');
   });
 
+  test('source content script - injecting the page script - hands it its build literal', () => {
+    expect(injected.dataset.recogBuild).toBe('@RECOG_EXTENSION_BUILD@');
+  });
+
   test('the injected script - loaded - removes its tag', () => {
     injected.onload();
     expect(document.querySelector('script[src="chrome-extension://id/injected.js"]')).toBeNull();

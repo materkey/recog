@@ -4,6 +4,11 @@
 (function() {
   'use strict';
 
+  // The build replaces this literal with its stamp (scripts/extension-build.js);
+  // the page script compares it with its own to tell an older load of the
+  // extension, which Chrome keeps until Reload in chrome://extensions.
+  const EXTENSION_BUILD = '@RECOG_EXTENSION_BUILD@';
+
   // Inject script into page context
   function injectScript() {
     // Publish the PCM worklet URL so injected.js (page world, no
@@ -16,6 +21,7 @@
 
     const script = document.createElement('script');
     script.src = chrome.runtime.getURL('injected.js');
+    script.dataset.recogBuild = EXTENSION_BUILD;
     // Unpacked release builds carry per-installation hosts in the manifest.
     // Give this page's adapter the matching platform, without exposing the host list.
     const origin = window.location.origin;
