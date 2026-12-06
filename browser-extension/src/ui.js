@@ -163,38 +163,46 @@ export function injectStyles() {
          quieter form than the tabs above them: text on the chat's own background
          with a line under the open one, starting where the text of the first tab
          starts. A filled shape here would be a second highlight right under the
-         selected tab. */
+         selected tab. The line underlines the word, 4 px under it and 8 px clear
+         of the divider: lying on the divider it read as the edge of the panel. */
       .ktalk-ai-subnav {
         display: flex;
-        gap: 16px;
-        padding: 0 16px;
+        gap: 20px;
+        padding: 8px 16px 0;
         border-bottom: 1px solid rgba(255,255,255,0.1);
         flex: 0 0 auto;
       }
       .ktalk-ai-subtab {
+        position: relative;
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 0;
+        box-sizing: border-box;
+        padding: 0 0 14px;
         height: 32px;
-        margin-bottom: -1px;
         border: none;
         background: transparent;
-        box-shadow: inset 0 -2px 0 transparent;
         color: rgba(255, 255, 255, 0.6);
         font-size: 13px;
         font-weight: 500;
         line-height: 18px;
         font-family: "Lab Grotesque", Arial, Helvetica, "Tahoma sans-serif";
         cursor: pointer;
-        transition: color 0.15s, box-shadow 0.15s;
+        transition: color 0.15s;
       }
       .ktalk-ai-subtab:hover,
       .ktalk-ai-subtab.active {
         color: rgba(255, 255, 255, 0.8);
       }
-      .ktalk-ai-subtab.active {
-        box-shadow: inset 0 -2px 0 rgba(255, 255, 255, 0.8);
+      .ktalk-ai-subtab.active::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 8px;
+        height: 2px;
+        border-radius: 1px;
+        background: rgba(255, 255, 255, 0.8);
       }
       .ktalk-ai-panel-body {
         flex: 1;
