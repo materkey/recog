@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { injectStyles, addAiTab, getKtalkChatTabs, removeKtalkUi, removeStrayKtalkUi, syncAiViewWithPanel, createTranscriptContent, createCopilotContent, watchTabChanges, initPlatformUI } from './ui.js';
+import { injectStyles, addAiTab, getKtalkChatTabs, handleMissingKtalkTabs, removeStrayKtalkUi, syncAiViewWithPanel, createTranscriptContent, createCopilotContent, watchTabChanges, initPlatformUI } from './ui.js';
 import { connectWebSocket } from './ws.js';
 import { updateSpeakerStatus, sendParticipantsUpdate, getParticipantsList } from './speaker.js';
 import { sendMeetingLeave, getJoinRejectionStatus } from './meeting.js';
@@ -168,7 +168,7 @@ function ktalkUiMissing() {
 function recoverKtalkUi() {
   const tabs = getKtalkChatTabs();
   if (!tabs) {
-    removeKtalkUi();
+    handleMissingKtalkTabs();
     return;
   }
   removeStrayKtalkUi();

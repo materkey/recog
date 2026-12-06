@@ -73,6 +73,62 @@ export function injectStyles() {
         padding: 8px 6px;
         gap: 5px;
       }
+      /* KTalk's pill tabs: the sizes and colour variables of its own rules, so
+         Recog's tab is one more pill of the row. */
+      .ktalk-ai-tab-wrapper.ktalk-ai-tab-pill.tl-tab {
+        flex-shrink: 0;
+        height: auto;
+      }
+      .ktalk-ai-tab-pill .ktalk-ai-tab.link {
+        height: auto;
+        padding: 0 2px;
+        color: var(--talk-ui-g60, rgba(255, 255, 255, 0.6));
+        font-size: 14px;
+        font-weight: 500;
+        text-transform: none;
+        line-height: 20px;
+        white-space: nowrap;
+        outline: none;
+      }
+      .ktalk-ai-tab-pill .ktalk-ai-tab.link:hover,
+      .ktalk-ai-tab-pill .ktalk-ai-tab.link._active {
+        color: var(--talk-ui-g80, rgba(255, 255, 255, 0.8));
+        background: transparent;
+      }
+      .ktalk-ai-tab-pill .ktalk-ai-tab .tab-content {
+        box-sizing: border-box;
+        height: auto;
+        min-height: 26px;
+        padding: 3px 6px;
+        gap: 4px;
+        line-height: 20px;
+        border-radius: 8px;
+        transition: background-color 0.15s ease-in-out;
+      }
+      .ktalk-ai-tab-pill .ktalk-ai-tab.link:hover .tab-content,
+      .ktalk-ai-tab-pill .ktalk-ai-tab.link._active .tab-content {
+        background: var(--talk-ui-g8, rgba(255, 255, 255, 0.08));
+      }
+      .ktalk-ai-tab-pill .ktalk-ai-tab.link._active:hover .tab-content {
+        background: var(--talk-ui-g16, rgba(255, 255, 255, 0.16));
+      }
+      .ktalk-ai-tab-pill .ktalk-ai-tab.link:focus-visible .tab-content {
+        box-shadow: 0 0 0 3px var(--talk-ui-focus, rgba(128, 183, 255, 0.4));
+      }
+      /* The pill KTalk still marks _active while Recog is open looks idle, as
+         above; its highlight is on .tab-content. */
+      :has(> .ktalk-ai-tab-pill._active) > tl-tab._pills .tl-tab .link._active {
+        color: var(--talk-ui-g60, rgba(255, 255, 255, 0.6));
+      }
+      :has(> .ktalk-ai-tab-pill._active) > tl-tab._pills .tl-tab .link._active .tab-content {
+        background: transparent;
+      }
+      :has(> .ktalk-ai-tab-pill._active) > tl-tab._pills .tl-tab .link._active:hover {
+        color: var(--talk-ui-g80, rgba(255, 255, 255, 0.8));
+      }
+      :has(> .ktalk-ai-tab-pill._active) > tl-tab._pills .tl-tab .link._active:hover .tab-content {
+        background: var(--talk-ui-g8, rgba(255, 255, 255, 0.08));
+      }
       .ktalk-ai-unread {
         width: 6px;
         height: 6px;
@@ -97,10 +153,10 @@ export function injectStyles() {
       .ktalk-ai-panel.active {
         display: flex;
       }
-      /* The open panel hides the chat beside it, but not the header holding the
-         tabs. A rule rather than a remembered element: KTalk may replace the chat
-         while the panel is open. */
-      .slide-menu-wrapper :has(> .ktalk-ai-panel.active) > :not(.ktalk-ai-panel):not(:has(.tl-tabset__content)) {
+      /* The open panel hides the chat beside it, but not the header or bar holding
+         the tabs, Recog's among them. A rule rather than a remembered element:
+         KTalk may replace the chat while the panel is open. */
+      .slide-menu-wrapper :has(> .ktalk-ai-panel.active) > :not(.ktalk-ai-panel):not(:has(.ktalk-ai-tab-wrapper)) {
         display: none !important;
       }
       .ktalk-ai-subnav {
@@ -738,20 +794,43 @@ export function injectStyles() {
 
 // The Members sidebar reuses .slide-menu-wrapper with its own tabset and
 // .content (one of them in the header), so only chat-widget identifies the chat.
-// Since December 2026 the chat's tabs are in the header of chat-widget's own
-// screen card (`screen-header` beside `.nav-screen-card__body`): Recog's panel
-// goes into that card, so hiding the chat leaves the tabs in place.
+// KTalk has drawn the chat's tabs in three places: beside chat-widget in the
+// sidebar, in the header of chat-widget's own screen card (`screen-header`
+// beside `.nav-screen-card__body`), and since 6 December 2026 in a bar at the
+// top of that card's body (`chat-tabs-bar` beside the messages). The row's class
+// changed with the place, a tab stayed `.tl-tab`: the row is found by its tabs.
+// Recog's panel goes beside whatever holds the row, so hiding the chat leaves
+// the tabs in place.
+const NATIVE_TAB = '.tl-tab:not(.ktalk-ai-tab-wrapper)';
+
+// The parent of KTalk's tabs in `scope`; a pill tab is a `tl-tab` element around
+// its `.tl-tab`.
+function findTabRow(scope) {
+  const tab = scope.querySelector(NATIVE_TAB);
+  return (tab?.closest('tl-tab') ?? tab)?.parentElement ?? null;
+}
+
+function getKtalkChat() {
+  return document.querySelector('.slide-menu-wrapper chat-widget');
+}
+
+function findChatTabRow(chat) {
+  return findTabRow(chat) ?? findTabRow(chat.closest('.slide-menu-wrapper'));
+}
+
+// The panel's place is told by the row, so a chat that shows no tabs has no place
+// for it: a bridge frame arriving then draws nothing.
 function getKtalkChatContentArea() {
-  const chat = document.querySelector('.slide-menu-wrapper chat-widget');
-  if (!chat) return null;
-  return chat.querySelector('.tl-tabset__content')?.closest('.nav-screen-card') ?? chat.parentElement;
+  const chat = getKtalkChat();
+  const row = chat && findChatTabRow(chat);
+  if (!row) return null;
+  return row.closest('.nav-screen-card__body, .nav-screen-card') ?? chat.parentElement;
 }
 
 export function getKtalkChatTabs() {
   if (!window.$conf?.jitsiConf) return null;
-  const chat = document.querySelector('.slide-menu-wrapper');
-  if (!chat?.querySelector('chat-widget')) return null;
-  return chat.querySelector('.tl-tabset__content');
+  const chat = getKtalkChat();
+  return chat ? findChatTabRow(chat) : null;
 }
 
 export function removeKtalkUi() {
@@ -759,6 +838,20 @@ export function removeKtalkUi() {
   document.querySelectorAll('.ktalk-ai-tab-wrapper, .ktalk-ai-panel').forEach(el => el.remove());
   state.transcriptContentElement = null;
   state.copilotContentElement = null;
+}
+
+// The row of tabs is not found. Without a conference or a chat, everything Recog
+// drew goes. A chat that still holds Recog's panel is one whose tabs KTalk is
+// redrawing: the panel stays, so a question typed but not sent survives, and it
+// closes when Recog's tab went with the row, or nothing would lead back to the
+// messages.
+export function handleMissingKtalkTabs() {
+  const sidebar = window.$conf?.jitsiConf ? getKtalkChat()?.closest('.slide-menu-wrapper') : null;
+  if (!sidebar?.querySelector('.ktalk-ai-panel')) {
+    removeKtalkUi();
+  } else if (!sidebar.querySelector('.ktalk-ai-tab')) {
+    deactivateCustomTabs();
+  }
 }
 
 // KTalk redraws its sidebar in parts. Drops Recog's tabs and panels left outside
@@ -792,6 +885,7 @@ export function addAiTab() {
 
   const tab = document.createElement('div');
   tab.className = 'tl-tab _switchable ktalk-ai-tab-wrapper';
+  tab.classList.toggle('ktalk-ai-tab-pill', !!tabsContainer.querySelector(':scope > tl-tab._pills'));
   tab.innerHTML = toTrustedHtml(`
       <button type="button" class="ktalk-ai-tab link">
         <span class="tab-content">
@@ -1301,7 +1395,9 @@ function appendCopilotMessage(msg) {
   // pre-render push would let `state.copilotMessages` accumulate
   // unbounded across every `meeting_started`/`meeting_ended` chip.
   const rendered = renderCopilotMessage(msg);
-  if (!rendered) return;
+  // KTalk draws the chat before its tabs, and until the tabs are there the panel
+  // has no place: a message arriving in between waits here for the panel.
+  if (!rendered && !getKtalkChat()) return;
   state.copilotMessages.push(msg);
   noteCopilotUnread(msg.kind);
 }

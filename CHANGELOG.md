@@ -7,6 +7,20 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-06
+
+### Changed
+
+- **The Recog tab is back in KTalk's chat.** KTalk moved the chat's tabs again,
+  into a row of pills under the chat's header, and the extension, which looked
+  for the row by its former name, drew no Recog tab at all. The row is now
+  found by KTalk's own tabs wherever it is, Recog's tab looks like one more of
+  them, and it also appears in a chat opened under a pinned Members panel.
+  Rebuild and reload the extension: `cargo setup`, then Reload in
+  `chrome://extensions`, and reload a call's tab that was already open. For
+  [KTalk Desktop](docs/desktop-ktalk.md) run `bin/recog desktop enable --app …`
+  again and restart KTalk.
+
 ## 2026-12-05
 
 ### Changed

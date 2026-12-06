@@ -31,6 +31,7 @@ const realClipboard = navigator.clipboard;
 function reset() {
   document.body.innerHTML = `
     <div class="slide-menu-wrapper">
+      <div class="tl-tabset__content"><div class="tl-tab">General</div></div>
       <div class="content"><chat-widget class="native-chat"></chat-widget></div>
     </div>
   `;
