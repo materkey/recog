@@ -353,16 +353,16 @@ describe('Copilot DOM panel', () => {
     const chip = document.querySelector('.ktalk-copilot-agent-chip');
     expect(chip).not.toBeNull();
     expect(chip.classList.contains('offline')).toBe(true);
-    expect(chip.textContent).toBe('⚫ offline');
+    expect(chip.textContent).toBe('offline');
   });
 
   test('agent_state chip renders every known lifecycle state', () => {
     const cases = [
-      { agent_state: 'online', cls: 'online', text: '🟢 online' },
-      { agent_state: 'working', cls: 'working', text: '🟡 working' },
-      { agent_state: 'spawning', cls: 'working', text: '🟡 spawning' },
-      { agent_state: 'blocked', cls: 'blocked', text: '🔴 blocked' },
-      { agent_state: 'offline', cls: 'offline', text: '⚫ offline' },
+      { agent_state: 'online', cls: 'online', text: 'online' },
+      { agent_state: 'working', cls: 'working', text: 'working' },
+      { agent_state: 'spawning', cls: 'working', text: 'spawning' },
+      { agent_state: 'blocked', cls: 'blocked', text: 'blocked' },
+      { agent_state: 'offline', cls: 'offline', text: 'offline' },
     ];
     for (const c of cases) {
       handleCopilotStatus({
@@ -417,7 +417,7 @@ describe('Copilot DOM panel', () => {
     });
     const chip = document.querySelector('.ktalk-copilot-agent-chip');
     expect(chip.classList.contains('offline')).toBe(true);
-    expect(chip.textContent).toBe('⚫ offline');
+    expect(chip.textContent).toBe('offline');
     expect(state.copilotAgentState).toBe('offline');
   });
 
@@ -441,7 +441,7 @@ describe('Copilot DOM panel', () => {
     const chip = document.querySelector('.ktalk-copilot-agent-chip');
     expect(state.copilotAgentState).toBe('online');
     expect(chip.classList.contains('online')).toBe(true);
-    expect(chip.textContent).toBe('🟢 online');
+    expect(chip.textContent).toBe('online');
   });
 
   test('agent_state does not touch the channel connectivity indicator', () => {

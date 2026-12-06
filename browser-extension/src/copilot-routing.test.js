@@ -103,7 +103,7 @@ describe('floating-panel platform (supportsTabInjection() === false)', () => {
     const chip = document.querySelector('.jitsi-transcript-panel .jitsi-copilot-host .ktalk-copilot-agent-chip');
     expect(chip).not.toBeNull();
     expect(chip.classList.contains('online')).toBe(true);
-    expect(chip.textContent).toBe('🟢 online');
+    expect(chip.textContent).toBe('online');
     expect(document.querySelector('.slide-menu-wrapper')).toBeNull();
   });
 });
@@ -152,7 +152,7 @@ describe('KTalk platform (supportsTabInjection() === true)', () => {
     const chip = document.querySelector('.slide-menu-wrapper .content .ktalk-copilot-agent-chip');
     expect(chip).not.toBeNull();
     expect(chip.classList.contains('blocked')).toBe(true);
-    expect(chip.textContent).toBe('🔴 blocked');
+    expect(chip.textContent).toBe('blocked');
     expect(document.querySelector('.jitsi-transcript-panel')).toBeNull();
   });
 });

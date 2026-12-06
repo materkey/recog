@@ -196,10 +196,10 @@ describe('Floating-panel Copilot view', () => {
     initPlatformUI();
     createCopilotContent();
     const cases = [
-      { agent_state: 'online', cls: 'online', text: '🟢 online' },
-      { agent_state: 'working', cls: 'working', text: '🟡 working' },
-      { agent_state: 'blocked', cls: 'blocked', text: '🔴 blocked' },
-      { agent_state: 'offline', cls: 'offline', text: '⚫ offline' },
+      { agent_state: 'online', cls: 'online', text: 'online' },
+      { agent_state: 'working', cls: 'working', text: 'working' },
+      { agent_state: 'blocked', cls: 'blocked', text: 'blocked' },
+      { agent_state: 'offline', cls: 'offline', text: 'offline' },
     ];
     for (const c of cases) {
       handleCopilotStatus({ type: 'copilot_status', status: 'agent_state', agent_state: c.agent_state });

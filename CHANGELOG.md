@@ -22,6 +22,13 @@ reasoning.
   again and restart KTalk.
 - In a KTalk call the Transcript and Copilot switches under Recog's tab are
   plain text with a line under the open one, on the chat's own background.
+- Recog's panel in a KTalk call takes the colours of KTalk's dark theme
+  instead of brighter ones of its own: the switched-on buttons, the edges of
+  transcript and Copilot messages, the speaking dot and the Send button. The
+  status and button rows lie on the chat's own background, and the Copilot
+  session's state is a coloured dot instead of an emoji. The Copilot view of
+  the floating panel on the other platforms takes the same colours. Rebuild
+  and reload the extension as for the Recog tab above.
 
 ## 2026-12-05
 

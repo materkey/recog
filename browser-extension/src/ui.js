@@ -133,7 +133,7 @@ export function injectStyles() {
         width: 6px;
         height: 6px;
         border-radius: 50%;
-        background: #4ade80;
+        background: rgb(114, 188, 99);
         display: inline-block;
       }
       .ktalk-ai-unread[hidden] {
@@ -169,7 +169,7 @@ export function injectStyles() {
         display: flex;
         gap: 20px;
         padding: 8px 16px 0;
-        border-bottom: 1px solid rgba(255,255,255,0.1);
+        border-bottom: 1px solid rgba(255,255,255,0.07);
         flex: 0 0 auto;
       }
       .ktalk-ai-subtab {
@@ -229,25 +229,24 @@ export function injectStyles() {
         display: flex;
         align-items: center;
         padding: 10px 16px;
-        background: rgb(52, 52, 52);
-        border-bottom: 1px solid rgba(255,255,255,0.1);
+        border-bottom: 1px solid rgba(255,255,255,0.07);
         gap: 8px;
       }
       .ktalk-speaker-dot {
         width: 10px;
         height: 10px;
         border-radius: 50%;
-        background: #9ca3af;
+        background: rgba(255, 255, 255, 0.4);
         transition: background 0.3s;
       }
       .ktalk-speaker-dot.speaking {
-        background: #4ade80;
+        background: rgb(114, 188, 99);
         animation: ktalk-pulse 1.5s infinite;
       }
       @keyframes ktalk-pulse {
-        0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7); }
-        70% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+        0% { box-shadow: 0 0 0 0 rgba(114, 188, 99, 0.7); }
+        70% { box-shadow: 0 0 0 6px rgba(114, 188, 99, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(114, 188, 99, 0); }
       }
       .ktalk-speaker-name {
         font-size: 13px;
@@ -258,8 +257,7 @@ export function injectStyles() {
         align-items: center;
         justify-content: flex-start;
         padding: 8px 12px;
-        background: rgb(52, 52, 52);
-        border-bottom: 1px solid rgba(255,255,255,0.1);
+        border-bottom: 1px solid rgba(255,255,255,0.07);
         flex-wrap: wrap;
         gap: 6px;
         position: relative;
@@ -271,9 +269,9 @@ export function injectStyles() {
       }
       .ktalk-transcript-scroll-btn {
         padding: 0 8px;
-        background: rgba(255,255,255,0.1);
+        background: rgba(255,255,255,0.08);
         border: none;
-        border-radius: 4px;
+        border-radius: 6px;
         color: rgba(255,255,255,0.8);
         font-size: 11px;
         cursor: pointer;
@@ -287,13 +285,13 @@ export function injectStyles() {
         gap: 4px;
       }
       .ktalk-transcript-scroll-btn:hover {
-        background: rgba(255,255,255,0.2);
+        background: rgba(255,255,255,0.16);
       }
       .ktalk-transcript-copy-btn {
         padding: 0 8px;
-        background: rgba(255,255,255,0.1);
+        background: rgba(255,255,255,0.08);
         border: none;
-        border-radius: 4px;
+        border-radius: 6px;
         color: rgba(255,255,255,0.8);
         font-size: 11px;
         cursor: pointer;
@@ -307,16 +305,17 @@ export function injectStyles() {
         gap: 4px;
       }
       .ktalk-transcript-copy-btn:hover {
-        background: rgba(255,255,255,0.2);
+        background: rgba(255,255,255,0.16);
       }
       .ktalk-transcript-copy-btn.copied {
-        background: #22c55e;
+        background: rgba(106, 198, 79, 0.18);
+        color: rgb(114, 188, 99);
       }
       .ktalk-transcript-privacy-btn {
         padding: 0 8px;
-        background: rgba(255,255,255,0.1);
+        background: rgba(255,255,255,0.08);
         border: none;
-        border-radius: 4px;
+        border-radius: 6px;
         color: rgba(255,255,255,0.8);
         font-size: 11px;
         cursor: pointer;
@@ -326,17 +325,17 @@ export function injectStyles() {
         white-space: nowrap;
       }
       .ktalk-transcript-privacy-btn:hover {
-        background: rgba(255,255,255,0.2);
+        background: rgba(255,255,255,0.16);
       }
       .ktalk-transcript-privacy-btn.active {
-        background: rgba(0, 138, 255, 0.8);
-        color: #fff;
+        background: rgba(132, 197, 253, 0.12);
+        color: rgb(132, 197, 253);
       }
       .ktalk-transcript-follow-btn {
         padding: 0 8px;
-        background: rgba(255,255,255,0.1);
+        background: rgba(255,255,255,0.08);
         border: none;
-        border-radius: 4px;
+        border-radius: 6px;
         color: rgba(255,255,255,0.8);
         font-size: 11px;
         cursor: pointer;
@@ -351,18 +350,18 @@ export function injectStyles() {
         gap: 4px;
       }
       .ktalk-transcript-follow-btn:hover {
-        background: rgba(255,255,255,0.2);
+        background: rgba(255,255,255,0.16);
       }
       .ktalk-transcript-follow-btn.active {
-        background: #0ea5e9;
-        color: #fff;
+        background: rgba(132, 197, 253, 0.12);
+        color: rgb(132, 197, 253);
       }
       .ktalk-bioread-toggle,
       .ktalk-bioread-settings-btn {
         padding: 0 8px;
-        background: rgba(255,255,255,0.1);
+        background: rgba(255,255,255,0.08);
         border: none;
-        border-radius: 4px;
+        border-radius: 6px;
         color: rgba(255,255,255,0.8);
         font-size: 11px;
         cursor: pointer;
@@ -376,11 +375,11 @@ export function injectStyles() {
       }
       .ktalk-bioread-toggle:hover,
       .ktalk-bioread-settings-btn:hover {
-        background: rgba(255,255,255,0.2);
+        background: rgba(255,255,255,0.16);
       }
       .ktalk-bioread-toggle.active {
-        background: rgba(0, 138, 255, 0.8);
-        color: #fff;
+        background: rgba(132, 197, 253, 0.12);
+        color: rgb(132, 197, 253);
       }
       .ktalk-bioread-settings-btn.active {
         background: rgba(255,255,255,0.25);
@@ -440,27 +439,29 @@ export function injectStyles() {
         background: rgba(255,255,255,0.05);
         border-radius: 8px;
         padding: 10px 12px;
-        border-left: 3px solid transparent;
+        border-left: 2px solid transparent;
       }
       .ktalk-msg.local {
-        border-left-color: #60a5fa;
+        border-left-color: rgb(132, 197, 253);
       }
       .ktalk-msg.remote {
-        border-left-color: #34d399;
+        border-left-color: rgb(114, 188, 99);
       }
       /* Uncertain messages - yellow (local speaker echo) */
       .ktalk-msg.uncertain {
-        border-left-color: #fbbf24;
+        border-left-color: rgb(244, 163, 81);
       }
       .ktalk-msg.uncertain .ktalk-msg-speaker {
-        color: #fbbf24;
+        color: rgb(244, 163, 81);
       }
       /* Uncertain messages - orange (all mics off) */
       .ktalk-msg.uncertain.mics-off {
-        border-left-color: #fb923c;
+        border-left-color: rgb(244, 86, 81);
       }
+      /* The name keeps the amber of other uncertain rows: KTalk's red is too
+         dark for 12px text on the card. */
       .ktalk-msg.uncertain.mics-off .ktalk-msg-speaker {
-        color: #fb923c;
+        color: rgb(244, 163, 81);
       }
       .ktalk-msg-header {
         display: flex;
@@ -470,7 +471,7 @@ export function injectStyles() {
       }
       .ktalk-msg-speaker {
         font-weight: 600;
-        color: #fff;
+        color: rgba(255, 255, 255, 0.8);
       }
       .ktalk-msg-time {
         color: rgba(255,255,255,0.5);
@@ -538,8 +539,7 @@ export function injectStyles() {
         align-items: center;
         gap: 8px;
         padding: 10px 16px;
-        background: rgb(52, 52, 52);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
       }
       .ktalk-copilot-title {
         font-size: 13px;
@@ -552,10 +552,11 @@ export function injectStyles() {
         letter-spacing: 0.06em;
       }
       .ktalk-copilot-status.connected {
-        color: #4ade80;
+        color: rgb(114, 188, 99);
       }
+      /* KTalk's error red, lightened for 11px labels to keep 4.5:1. */
       .ktalk-copilot-status.disconnected {
-        color: #f87171;
+        color: rgb(250, 130, 125);
       }
       /* Shared pill geometry for the header controls. The fixed height only
          works with a single-line label — a wrapped one spills outside the
@@ -566,7 +567,7 @@ export function injectStyles() {
         padding: 0 8px;
         height: 22px;
         line-height: 22px;
-        border-radius: 4px;
+        border-radius: 6px;
         white-space: nowrap;
         flex: 0 0 auto;
       }
@@ -578,14 +579,26 @@ export function injectStyles() {
         background: rgba(255, 255, 255, 0.06);
         color: rgba(255, 255, 255, 0.75);
       }
+      /* The state's colour as a dot: a coloured emoji was the brightest thing
+         in KTalk's chat. */
+      .ktalk-copilot-agent-chip::before {
+        content: "";
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        margin-right: 5px;
+        border-radius: 50%;
+        background: currentColor;
+        vertical-align: 1px;
+      }
       .ktalk-copilot-agent-chip.online {
-        color: #4ade80;
+        color: rgb(114, 188, 99);
       }
       .ktalk-copilot-agent-chip.working {
-        color: #fbbf24;
+        color: rgb(244, 163, 81);
       }
       .ktalk-copilot-agent-chip.blocked {
-        color: #f87171;
+        color: rgb(250, 130, 125);
       }
       .ktalk-copilot-agent-chip.offline {
         color: rgba(255, 255, 255, 0.5);
@@ -597,18 +610,18 @@ export function injectStyles() {
         gap: 8px;
       }
       .ktalk-copilot-mute-btn {
-        background: rgba(255, 255, 255, 0.1);
-        border: 1px solid rgba(255, 255, 255, 0.2);
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid transparent;
         color: rgba(255, 255, 255, 0.85);
         cursor: pointer;
       }
       .ktalk-copilot-mute-btn:hover {
-        background: rgba(255, 255, 255, 0.2);
+        background: rgba(255, 255, 255, 0.16);
       }
       .ktalk-copilot-mute-btn.active {
-        background: rgba(248, 113, 113, 0.2);
-        border-color: rgba(248, 113, 113, 0.6);
-        color: #f87171;
+        background: rgba(230, 46, 64, 0.22);
+        border-color: rgba(244, 86, 81, 0.6);
+        color: rgb(250, 130, 125);
       }
       .ktalk-copilot-messages {
         flex: 1;
@@ -629,19 +642,19 @@ export function injectStyles() {
         background: rgba(255, 255, 255, 0.05);
         border-radius: 8px;
         padding: 8px 12px;
-        border-left: 3px solid transparent;
+        border-left: 2px solid transparent;
         font-size: 13px;
         line-height: 1.4;
       }
       .copilot-msg-user {
-        border-left-color: #60a5fa;
+        border-left-color: rgb(132, 197, 253);
       }
       .copilot-msg-assistant {
-        border-left-color: #34d399;
+        border-left-color: rgb(114, 188, 99);
       }
       .copilot-msg-proactive {
-        border-left-color: #f59e0b;
-        background: rgba(245, 158, 11, 0.08);
+        border-left-color: rgb(244, 163, 81);
+        background: rgba(244, 163, 81, 0.08);
       }
       .copilot-msg-status {
         border-left-color: rgba(255, 255, 255, 0.3);
@@ -651,9 +664,9 @@ export function injectStyles() {
         font-size: 12px;
       }
       .copilot-msg-error {
-        border-left-color: #f87171;
-        background: rgba(248, 113, 113, 0.08);
-        color: #fca5a5;
+        border-left-color: rgb(244, 86, 81);
+        background: rgba(244, 86, 81, 0.08);
+        color: rgb(250, 130, 125);
       }
       .copilot-msg-header {
         display: flex;
@@ -673,7 +686,7 @@ export function injectStyles() {
         font-variant-numeric: tabular-nums;
       }
       .copilot-msg-text {
-        color: rgba(255, 255, 255, 0.9);
+        color: rgba(255, 255, 255, 0.8);
         white-space: pre-wrap;
         word-break: break-word;
         user-select: text;
@@ -691,7 +704,7 @@ export function injectStyles() {
         padding: 0 6px;
         background: rgba(255, 255, 255, 0.08);
         border: 1px solid rgba(255, 255, 255, 0.15);
-        border-radius: 4px;
+        border-radius: 6px;
         color: rgba(255, 255, 255, 0.7);
         font-size: 10px;
         cursor: pointer;
@@ -703,9 +716,9 @@ export function injectStyles() {
         color: rgba(255, 255, 255, 0.95);
       }
       .copilot-msg-action-btn.copied {
-        background: #22c55e;
-        border-color: #22c55e;
-        color: #fff;
+        background: rgba(106, 198, 79, 0.18);
+        border-color: transparent;
+        color: rgb(114, 188, 99);
       }
       .ktalk-copilot-input-area {
         display: flex;
@@ -713,7 +726,6 @@ export function injectStyles() {
         gap: 6px;
         padding: 10px 12px;
         background: rgb(52, 52, 52);
-        border-top: 1px solid rgba(255, 255, 255, 0.1);
       }
       .ktalk-copilot-input {
         width: 100%;
@@ -721,7 +733,7 @@ export function injectStyles() {
         max-height: 160px;
         padding: 8px 10px;
         background: rgba(255, 255, 255, 0.08);
-        border: 1px solid rgba(255, 255, 255, 0.15);
+        border: 1px solid rgba(255, 255, 255, 0.1);
         border-radius: 6px;
         color: #fff;
         font-size: 13px;
@@ -731,7 +743,7 @@ export function injectStyles() {
       }
       .ktalk-copilot-input:focus {
         outline: none;
-        border-color: #60a5fa;
+        border-color: rgb(132, 197, 253);
       }
       .ktalk-copilot-input:disabled {
         opacity: 0.5;
@@ -744,16 +756,16 @@ export function injectStyles() {
       }
       .ktalk-copilot-send-btn {
         padding: 6px 14px;
-        background: #60a5fa;
+        background: #035dad;
         border: none;
         border-radius: 6px;
-        color: #fff;
+        color: rgba(255, 255, 255, 0.9);
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
       }
       .ktalk-copilot-send-btn:hover {
-        background: #3b82f6;
+        background: #0364bb;
       }
       .ktalk-copilot-send-btn:disabled {
         opacity: 0.5;
@@ -1116,7 +1128,7 @@ export function createCopilotContent() {
         <span class="ktalk-copilot-title">Copilot</span>
         <span class="ktalk-copilot-status">…</span>
         <div class="ktalk-copilot-actions">
-          <span class="ktalk-copilot-agent-chip offline" title="Copilot session: offline">⚫ offline</span>
+          <span class="ktalk-copilot-agent-chip offline" title="Copilot session: offline">offline</span>
           <button type="button" class="ktalk-copilot-mute-btn" title="Mute proactive messages for 10 minutes"></button>
         </div>
       </div>
@@ -1293,13 +1305,14 @@ function updateCopilotStatusIndicator() {
 }
 
 // Agent lifecycle chip states (from the bridge merge — D4). `spawning` is a
-// transitional working-variant so a cold start shows 🟡 rather than ⚫.
+// transitional working-variant so a cold start shows the working colour
+// rather than offline's. The class colours the chip's dot.
 const COPILOT_AGENT_CHIP = {
-  online: { icon: '🟢', label: 'online', cls: 'online' },
-  working: { icon: '🟡', label: 'working', cls: 'working' },
-  spawning: { icon: '🟡', label: 'spawning', cls: 'working' },
-  blocked: { icon: '🔴', label: 'blocked', cls: 'blocked' },
-  offline: { icon: '⚫', label: 'offline', cls: 'offline' },
+  online: { label: 'online', cls: 'online' },
+  working: { label: 'working', cls: 'working' },
+  spawning: { label: 'spawning', cls: 'working' },
+  blocked: { label: 'blocked', cls: 'blocked' },
+  offline: { label: 'offline', cls: 'offline' },
 };
 
 function updateCopilotAgentChip() {
@@ -1308,7 +1321,7 @@ function updateCopilotAgentChip() {
   const meta = COPILOT_AGENT_CHIP[state.copilotAgentState] || COPILOT_AGENT_CHIP.offline;
   el.classList.remove('online', 'working', 'blocked', 'offline');
   el.classList.add(meta.cls);
-  el.textContent = `${meta.icon} ${meta.label}`;
+  el.textContent = meta.label;
   el.title = `Copilot session: ${meta.label}`;
 }
 
@@ -1676,7 +1689,7 @@ function settleCopilotRequest(requestId) {
 function applyCopilotAgentState(data) {
   // Agent lifecycle status from the bridge merge (supervisor screen state +
   // daemon MCP-session count). Drives the standalone chip only — independent
-  // from the channel/per-request indicator. Reset to ⚫ is delivered as an
+  // from the channel/per-request indicator. Reset to offline is delivered as an
   // explicit `agent_state: offline` frame (never on `meeting_ended`, whose
   // last-extension-gone path fires after the extension is already gone).
   // Every agent-state frame of a bridge that relays pasted images says so.
