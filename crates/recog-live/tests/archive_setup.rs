@@ -6,8 +6,9 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// What `recog_install::distribution::prepare` copies on Linux, as files.
 const RELEASE_FILES: [&str; 13] = [
@@ -65,7 +66,7 @@ impl Release {
 
     fn setup(&self, args: &[&str]) -> Output {
         let home = self.temp.path().join("home");
-        Command::new(self.package.join("bin/recog"))
+        common::under_usual_umask(&self.package.join("bin/recog"))
             .arg("setup")
             .args(args)
             .env_clear()
@@ -106,7 +107,8 @@ fn unpacked_release_when_set_up_without_services_then_it_is_installed_into_the_r
             .unwrap();
     assert!(manifest["content_scripts"].is_array());
     assert!(text(&installed.stdout).contains("Load unpacked"));
-    assert!(release.temp.path().join("data").is_dir());
+    let data = fs::metadata(release.temp.path().join("data")).unwrap();
+    assert_eq!((data.is_dir(), data.permissions().mode() & 0o777), (true, 0o700));
     assert!(!runtime.join("services-release").exists());
 }
 

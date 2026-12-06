@@ -1,7 +1,7 @@
 //! Exercise service operations in a throwaway checkout with stub OS managers.
 mod common;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn stub(path: &Path, script: &str) {
@@ -9,19 +9,26 @@ fn stub(path: &Path, script: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A throwaway checkout holding the real `recog`, a home and a directory for stub
+/// service managers: the program, the home and the stubs' directory.
+fn installation(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let root = dir.join("root");
+    let home = dir.join("home");
+    let bin = dir.join("stubs");
+    for path in [&bin, &home, &root.join("bin"), &root.join("crates/recog-live")] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(root.join("crates/recog-live/Cargo.toml"), "").unwrap();
+    let recog = root.join("bin/recog");
+    common::place_recog(&recog);
+    (recog, home, bin)
+}
+
 #[test]
 fn installed_services_when_restarted_or_stopped_then_readiness_and_cleanup_follow_user_intent() {
     for os in ["Linux", "Darwin"] {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("root");
-        let home = dir.path().join("home");
-        let bin = dir.path().join("stubs");
-        for path in [&bin, &home, &root.join("bin"), &root.join("crates/recog-live")] {
-            std::fs::create_dir_all(path).unwrap();
-        }
-        std::fs::write(root.join("crates/recog-live/Cargo.toml"), "").unwrap();
-        let recog = root.join("bin/recog");
-        common::place_recog(&recog);
+        let (recog, home, bin) = installation(dir.path());
         let log = dir.path().join("commands");
         for name in ["launchctl", "systemctl", "tmux"] {
             stub(
@@ -65,15 +72,7 @@ fn installed_services_when_restarted_or_stopped_then_readiness_and_cleanup_follo
 #[test]
 fn installed_linux_services_when_their_state_is_asked_then_each_is_listed_and_bad_selections_are_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("root");
-    let home = dir.path().join("home");
-    let bin = dir.path().join("stubs");
-    for path in [&bin, &home, &root.join("bin"), &root.join("crates/recog-live")] {
-        std::fs::create_dir_all(path).unwrap();
-    }
-    std::fs::write(root.join("crates/recog-live/Cargo.toml"), "").unwrap();
-    let recog = root.join("bin/recog");
-    common::place_recog(&recog);
+    let (recog, home, bin) = installation(dir.path());
     stub(&bin.join("systemctl"), "#!/bin/sh\ncase \"$*\" in *MainPID*recog-live*) echo 41;; esac\n");
     let run = |args: &[&str]| {
         let out = Command::new(&recog)
@@ -114,4 +113,40 @@ fn installed_linux_services_when_their_state_is_asked_then_each_is_listed_and_ba
     let (ok, report, _) = run(&["doctor"]);
     assert!(!ok);
     assert!(report.contains("[missing]") && report.contains("live: Running(41)"), "{report}");
+}
+
+#[test]
+fn data_directory_when_services_are_installed_then_it_is_made_for_its_owner_and_an_existing_one_keeps_its_mode() {
+    // given
+    let dir = tempfile::tempdir().unwrap();
+    let (recog, home, bin) = installation(dir.path());
+    let data = dir.path().join("data");
+    stub(&bin.join("systemctl"), "#!/bin/sh\n");
+    let run = |args: &[&str]| {
+        common::under_usual_umask(&recog)
+            .env_clear()
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|v| ("LLVM_PROFILE_FILE", v)))
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .env("RECOG_SERVICE_OS", "Linux")
+            .env("RECOG_SKIP_READINESS", "1")
+            .env("RECOG_DATA_DIR", &data)
+            .args(args)
+            .current_dir(&home)
+            .output()
+            .unwrap()
+    };
+    let mode = || std::fs::metadata(&data).unwrap().permissions().mode() & 0o777;
+    // when: the install creates the directory; a restart finds one its owner opened to others
+    let installed = run(&["service", "install"]);
+    let created = mode();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let restarted = run(&["service", "restart", "live"]);
+    // then: a service command changes no directory that exists
+    let said = String::from_utf8_lossy(&restarted.stderr).into_owned();
+    assert!(installed.status.success(), "{}", String::from_utf8_lossy(&installed.stderr));
+    assert_eq!(created, 0o700);
+    assert!(restarted.status.success(), "{said}");
+    assert_eq!(mode(), 0o755);
+    assert!(!said.contains("data directory"), "{said}");
 }

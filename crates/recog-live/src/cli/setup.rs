@@ -45,7 +45,7 @@ fn guard(root: &Path, config: &InstallConfig, env: &Environ, force: bool) -> Res
 }
 
 fn conference_active(root: &Path, config: &InstallConfig, env: &Environ) -> Result<bool> {
-    let data = super::data_dir(root, env)?;
+    let data = super::private_data_dir(root, env)?;
     let store = MeetingStorage::new(&data.join("meetings"), storage_options(config, env))?;
     let active = store.list_active_meetings()?;
     Ok(active.iter().any(|meeting| {
@@ -360,7 +360,8 @@ fn prepare_home(root: &Path, env: &Environ, manager: &Manager, packaged: bool, n
     if !installed && !no_env {
         copy_initial_env(root)?;
     }
-    fs::create_dir_all(recog_core::data_dir::get_data_dir_process(root)?)?;
+    let data = recog_core::data_dir::get_data_dir_process(root)?;
+    super::close_data_dir(&data, env)?;
     if !(packaged && root.join("recog-homebrew").is_file()) {
         let home = recog_core::paths::expanduser("~", env);
         link_command(root, &home, &std::env::var_os("PATH").unwrap_or_default())?;

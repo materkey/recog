@@ -114,10 +114,7 @@ pub(super) fn migrate(repo: &Path, environ: &Environ, args: &[String]) -> i32 {
         Parsed::Run(apply) => apply,
         other => return usage(&other, MIGRATE_HELP),
     };
-    let moves = recog_core::data_dir::data_dir_target(environ)
-        .map_err(|e| e.to_string())
-        .and_then(|target| recog_install::migrate::migrate(repo, &target, apply).map_err(|e| e.to_string()));
-    match moves {
+    match migration(repo, environ, apply) {
         Ok(moves) => {
             print!("{}", migration_report(&moves, apply));
             0
@@ -127,6 +124,22 @@ pub(super) fn migrate(repo: &Path, environ: &Environ, args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// The moves of the legacy data, made when `apply`. The target gets setup's step
+/// ([`super::close_data_dir`]) before the first of them, and only when the plan was not
+/// refused. A target the person chose keeps its mode, and the move goes on after the
+/// notice about it, as it always did: refusing would stop every migration into a
+/// directory shared on purpose.
+fn migration(repo: &Path, environ: &Environ, apply: bool) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let target = recog_core::data_dir::data_dir_target(environ).map_err(|e| e.to_string())?;
+    let run = |apply| recog_install::migrate::migrate(repo, &target, apply).map_err(|e| e.to_string());
+    let planned = run(false)?;
+    if !apply || planned.is_empty() {
+        return Ok(planned);
+    }
+    super::close_data_dir(&target, environ).map_err(|e| e.to_string())?;
+    run(true)
 }
 
 fn migrate_options(args: &[String]) -> Parsed<bool> {
@@ -494,6 +507,26 @@ mod tests {
         );
         assert!(migration_report(&moves, true).ends_with("Reinstall and restart the services to use the new paths.\n"));
         assert_eq!(migration_report(&[], true), "No legacy data to move.\n");
+    }
+
+    #[test]
+    fn recogs_own_root_with_others_bits_when_legacy_data_is_migrated_then_it_loses_them_and_a_dry_run_leaves_them() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, home) = (dir.path().join("repo"), dir.path().join("home"));
+        let target = home.join(".recog");
+        std::fs::create_dir_all(repo.join("meetings")).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = environ(&[("HOME", home.to_str().unwrap())]);
+        let mode = || std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        // when
+        let planned = (migrate(&repo, &env, &[]), mode());
+        let applied = (migrate(&repo, &env, &args(&["--apply"])), mode());
+        // then
+        assert_eq!((planned, applied), ((0, 0o755), (0, 0o700)));
+        assert!(target.join("meetings").is_dir());
     }
 
     #[test]

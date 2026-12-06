@@ -9,6 +9,21 @@ reasoning.
 
 ## 2026-12-06
 
+### Action required
+
+- **If your data directory is not `~/.recog` itself, look at its mode.** That
+  is a directory named in `RECOG_DATA_DIR`, a link in place of `~/.recog`, or
+  the checkout of an installation whose data was never moved out of it. An
+  earlier `recog setup` or `recog service install` created it with the default
+  mode (typically `0755` under umask 022), and Recog does not change the mode
+  of a directory you chose: other things may live there, or you may share it
+  on purpose. `recog setup` now tells you when such a directory has group's or
+  others' permission bits. If nothing but Recog's data is in it, run
+  `chmod go-rwx` on it once. Data in the checkout:
+  `recog migrate-data --apply` moves it out, to `~/.recog` unless
+  `RECOG_DATA_DIR` names another place; restrict that place first if it is
+  yours to restrict.
+
 ### Changed
 
 - **The Recog tab is back in KTalk's chat.** KTalk moved the chat's tabs again,
@@ -29,6 +44,22 @@ reasoning.
   session's state is a coloured dot instead of an emoji. The Copilot view of
   the floating panel on the other platforms takes the same colours. Rebuild
   and reload the extension as for the Recog tab above.
+- **Recog creates its data directory with mode `0700`.** Until now
+  `recog setup` created `~/.recog` with the default mode (typically `0755`),
+  so the transcripts and recordings in it carried read permission for every
+  account of the computer, while the profile and the settings beside them
+  were private. Now `recog setup`, `recog service install`, `start` and
+  `restart`, `recog live`, `recog meetings` and `recog context` make a missing
+  data directory with mode `0700`, and change no directory that exists.
+  `recog setup`, which every update runs, also takes the group's and others'
+  permission bits off an existing `~/.recog` and says so on stderr;
+  `recog migrate-data --apply` does the same before it moves data in. If you
+  gave another account access to `~/.recog` on purpose (a backup or an
+  importer that runs as another user), run that tool under your own account:
+  setup takes the bits off again at every update. Only the permission bits of
+  that one directory change; access given in other ways, such as an
+  access-control list on macOS, is not looked at, and a mode that cannot be
+  changed is reported and stops neither setup nor a recording.
 
 ## 2026-12-05
 

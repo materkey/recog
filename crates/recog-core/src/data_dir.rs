@@ -13,6 +13,8 @@
 
 use std::fmt;
 use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::install_config::Environ;
@@ -65,6 +67,11 @@ pub fn data_entries(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The root Recog names by itself, when `RECOG_DATA_DIR` names no other.
+fn own_root(environ: &Environ) -> PathBuf {
+    paths::expanduser("~", environ).join(".recog")
+}
+
 /// `data_dir_target()`: the new root, the same for the CLI, setup and services
 /// whatever the working directory.
 ///
@@ -72,11 +79,7 @@ pub fn data_entries(root: &Path) -> Vec<PathBuf> {
 /// A relative `RECOG_DATA_DIR`.
 pub fn data_dir_target(environ: &Environ) -> Result<PathBuf, DataDirError> {
     let value = py::strip(environ.get("RECOG_DATA_DIR").map_or("", String::as_str));
-    let path = if value.is_empty() {
-        paths::expanduser("~", environ).join(".recog")
-    } else {
-        paths::expanduser(value, environ)
-    };
+    let path = if value.is_empty() { own_root(environ) } else { paths::expanduser(value, environ) };
     if !path.is_absolute() {
         return Err(DataDirError::Relative("RECOG_DATA_DIR must be an absolute path (or start with ~/)".into()));
     }
@@ -122,6 +125,89 @@ pub fn get_data_dir_process(repo_dir: &Path) -> Result<PathBuf, DataDirError> {
     let mut environ: Environ = std::env::vars().collect();
     crate::install_config::load_dotenv(&repo_dir.join(".env"), &mut environ);
     get_data_dir(repo_dir, &environ, &mut |warning| eprintln!("{warning}"))
+}
+
+/// The data root for a command about to write into it: a missing root is created with
+/// mode 0700, an existing one is left as it is. Meetings, recordings and logs are
+/// written under the root with the default mode, so the root's mode is what keeps
+/// another account of the same computer out of them.
+///
+/// # Errors
+/// The root cannot be created.
+pub fn create_private(root: &Path) -> io::Result<()> {
+    paths::mkdir_parents(root, 0o700)
+}
+
+/// Setup's step: [`create_private`], and the repair of a root an earlier Recog created
+/// with the default mode. Only `~/.recog`, the directory Recog names by itself, loses
+/// the group's and others' bits. A root the person chose (`RECOG_DATA_DIR`, a link in
+/// place of `~/.recog`, the checkout of an installation not migrated yet) may hold
+/// other things or be shared on purpose, and no rule tells such a directory from one
+/// given to Recog: its mode stays, and `notice` hears what to do. A mode that cannot
+/// be changed is told the same way and stops nothing.
+///
+/// # Errors
+/// The root cannot be created.
+pub fn make_private(root: &Path, environ: &Environ, notice: &mut dyn FnMut(String)) -> io::Result<()> {
+    create_private(root)?;
+    if let Some(line) = closing_notice(root, &close_to_others(root, is_own_root(root, environ))) {
+        notice(line);
+    }
+    Ok(())
+}
+
+/// Whether `root` is `~/.recog` itself: by that name, and a directory there, not a link.
+fn is_own_root(root: &Path, environ: &Environ) -> bool {
+    root == own_root(environ) && fs::symlink_metadata(root).is_ok_and(|found| found.is_dir())
+}
+
+/// What became of an existing root's mode.
+#[derive(Debug)]
+enum Closing {
+    /// It had no group's or others' bits.
+    Private,
+    /// The group's and others' bits were taken off this mode.
+    Closed(u32),
+    /// It keeps this mode with its group's or others' bits: the person chose it.
+    LeftOpen(u32),
+    /// Its mode could not be read or changed.
+    Failed(io::Error),
+}
+
+fn close_to_others(root: &Path, own: bool) -> Closing {
+    let mode = match fs::metadata(root) {
+        Ok(found) => found.permissions().mode() & 0o7777,
+        Err(e) => return Closing::Failed(e),
+    };
+    if mode & 0o077 == 0 {
+        return Closing::Private;
+    }
+    if !own {
+        return Closing::LeftOpen(mode);
+    }
+    match fs::set_permissions(root, fs::Permissions::from_mode(mode & 0o7700)) {
+        Ok(()) => Closing::Closed(mode),
+        Err(e) => Closing::Failed(e),
+    }
+}
+
+/// What the person is told; nothing about a root without group's or others' bits. The
+/// notices name modes and claim no more: who can in fact open the root also depends on
+/// the directories above it and on access lists, which are not read.
+fn closing_notice(root: &Path, closing: &Closing) -> Option<String> {
+    let root = root.display();
+    match closing {
+        Closing::Private => None,
+        Closing::Closed(mode) => {
+            Some(format!("Recog: changed the mode of the data directory {root} from {mode:o} to {:o}.", mode & 0o7700))
+        }
+        Closing::LeftOpen(mode) => Some(format!(
+            "Recog: the data directory {root} has mode {mode:o}, which gives other accounts of this computer \
+             permissions on it. Recog does not change the mode of a directory you chose (RECOG_DATA_DIR, a link, \
+             the checkout): if nothing but Recog's data is in it, run chmod go-rwx on it."
+        )),
+        Closing::Failed(e) => Some(format!("Recog: cannot change the mode of the data directory {root}: {e}")),
+    }
 }
 
 #[cfg(test)]
@@ -224,5 +310,132 @@ mod tests {
         // when / then
         assert_eq!(data_entries(&repo), vec![repo.join("logs")]);
         assert_eq!(get_data_dir(&repo, &environ, &mut quiet()).unwrap(), repo);
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn directory(path: &Path, mode: u32) {
+        fs::create_dir_all(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// The notices of setup's step for `root`.
+    fn made_private(root: &Path, environ: &Environ) -> Vec<String> {
+        let mut notices = Vec::new();
+        make_private(root, environ, &mut |notice| notices.push(notice)).unwrap();
+        notices
+    }
+
+    fn left_open(root: &Path, mode: &str) -> String {
+        format!(
+            "Recog: the data directory {} has mode {mode}, which gives other accounts of this computer \
+             permissions on it. Recog does not change the mode of a directory you chose (RECOG_DATA_DIR, a link, \
+             the checkout): if nothing but Recog's data is in it, run chmod go-rwx on it.",
+            root.display()
+        )
+    }
+
+    #[test]
+    fn no_data_root_when_created_or_made_private_then_it_is_made_for_its_owner_and_nothing_is_said() {
+        // given
+        let (dir, _repo, environ) = roots();
+        let (chosen, own) = (dir.path().join("volume/data"), own_root(&environ));
+        // when
+        create_private(&chosen).unwrap();
+        let notices = [made_private(&own, &environ), made_private(&own, &environ)].concat();
+        // then
+        assert_eq!((mode(&chosen), mode(&own)), (0o700, 0o700));
+        assert_eq!(notices, Vec::<String>::new());
+    }
+
+    #[test]
+    fn recogs_own_root_with_others_bits_when_made_private_then_only_the_root_loses_them_and_the_notice_gives_both_modes()
+     {
+        // given
+        let (_dir, _repo, environ) = roots();
+        let own = own_root(&environ);
+        directory(&own.join("meetings"), 0o755);
+        directory(&own, 0o755);
+        // when
+        let notices = made_private(&own, &environ);
+        // then
+        assert_eq!((mode(&own), mode(&own.join("meetings"))), (0o700, 0o755));
+        assert_eq!(
+            notices,
+            [format!("Recog: changed the mode of the data directory {} from 755 to 700.", own.display())]
+        );
+    }
+
+    #[test]
+    fn existing_root_with_others_bits_when_only_created_then_its_mode_stays() {
+        // given
+        let (_dir, _repo, environ) = roots();
+        let own = own_root(&environ);
+        directory(&own, 0o755);
+        // when
+        create_private(&own).unwrap();
+        // then
+        assert_eq!(mode(&own), 0o755);
+    }
+
+    #[test]
+    fn root_the_person_chose_when_made_private_then_its_mode_stays_and_the_notice_says_what_to_do() {
+        // given: a directory named in RECOG_DATA_DIR, the checkout, and a link in place of ~/.recog
+        let (dir, repo, environ) = roots();
+        let (named, disk, link) = (dir.path().join("shared"), dir.path().join("disk"), own_root(&environ));
+        directory(&named, 0o775);
+        directory(&repo, 0o755);
+        directory(&disk, 0o750);
+        std::os::unix::fs::symlink(&disk, &link).unwrap();
+        // when
+        let notices = [&named, &repo, &link].map(|root| made_private(root, &environ));
+        // then
+        assert_eq!([mode(&named), mode(&repo), mode(&disk)], [0o775, 0o755, 0o750]);
+        assert_eq!(
+            notices,
+            [vec![left_open(&named, "775")], vec![left_open(&repo, "755")], vec![left_open(&link, "750")]]
+        );
+    }
+
+    #[test]
+    fn chosen_root_without_others_bits_when_made_private_then_nothing_is_said() {
+        // given
+        let (dir, _repo, environ) = roots();
+        let named = dir.path().join("named");
+        directory(&named, 0o700);
+        // when
+        let notices = made_private(&named, &environ);
+        // then
+        assert_eq!((mode(&named), notices), (0o700, Vec::new()));
+    }
+
+    #[test]
+    fn data_root_that_cannot_be_made_when_made_private_then_the_error_is_returned() {
+        // given
+        let (dir, _repo, environ) = roots();
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        // when
+        let made = make_private(&file, &environ, &mut quiet());
+        // then
+        assert!(made.is_err());
+        assert_eq!(mode(&file) & 0o700, 0o600);
+    }
+
+    #[test]
+    fn data_root_whose_mode_cannot_be_read_or_changed_when_reported_then_the_notice_says_why() {
+        // given
+        let root = Path::new("/disk/data");
+        // when
+        let unread = close_to_others(Path::new("/recog-no-such-directory"), true);
+        let notice = closing_notice(root, &Closing::Failed(io::Error::other("Operation not permitted")));
+        // then
+        assert!(matches!(unread, Closing::Failed(ref e) if e.kind() == io::ErrorKind::NotFound), "{unread:?}");
+        assert_eq!(
+            notice.as_deref(),
+            Some("Recog: cannot change the mode of the data directory /disk/data: Operation not permitted")
+        );
     }
 }

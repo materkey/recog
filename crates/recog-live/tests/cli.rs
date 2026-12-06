@@ -65,7 +65,7 @@ impl Sandbox {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.recog);
+        let mut command = common::under_usual_umask(&self.recog);
         command
             .args(args)
             .env_clear()
@@ -153,6 +153,32 @@ fn saved_meeting(data: &Path) -> String {
     let id = storage.current_meeting_id().unwrap();
     storage.end_session().unwrap();
     id
+}
+
+#[test]
+fn no_data_directory_when_meetings_are_listed_then_it_is_created_for_its_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    // given
+    let sandbox = Sandbox::new();
+    // when
+    let listed = sandbox.run(&["meetings"]);
+    // then
+    assert_eq!(listed, ("No meetings found.\n".into(), String::new(), 0));
+    assert_eq!(std::fs::metadata(sandbox.data()).unwrap().permissions().mode() & 0o777, 0o700);
+}
+
+#[test]
+fn data_directory_with_others_bits_when_meetings_are_listed_then_its_mode_stays_and_nothing_is_said() {
+    use std::os::unix::fs::PermissionsExt as _;
+    // given: a directory its owner opened to others
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.data()).unwrap();
+    std::fs::set_permissions(sandbox.data(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // when
+    let listed = sandbox.run(&["meetings"]);
+    // then
+    assert_eq!(listed, ("No meetings found.\n".into(), String::new(), 0));
+    assert_eq!(std::fs::metadata(sandbox.data()).unwrap().permissions().mode() & 0o777, 0o755);
 }
 
 #[test]

@@ -88,6 +88,21 @@ fn data_dir(repo_root: &Path, environ: &Environ) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Setup's step for the data root ([`recog_core::data_dir::make_private`]), its notices
+/// going to stderr.
+fn close_data_dir(data: &Path, environ: &Environ) -> std::io::Result<()> {
+    recog_core::data_dir::make_private(data, environ, &mut |notice| eprintln!("{notice}"))
+}
+
+/// The data root of a command about to open the meetings: resolved, and created with
+/// mode 0700 when it is missing. An existing root is never changed here.
+fn private_data_dir(repo_root: &Path, environ: &Environ) -> Result<PathBuf, String> {
+    let data = data_dir(repo_root, environ)?;
+    recog_core::data_dir::create_private(&data)
+        .map_err(|e| format!("Cannot create the data directory {}: {e}", data.display()))?;
+    Ok(data)
+}
+
 fn storage_options(config: &InstallConfig, environ: &Environ) -> StorageOptions {
     let home = environ.get("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
     let mut options = StorageOptions::new(&home);
@@ -270,7 +285,7 @@ fn live_command(args: &LiveArgs, config: &InstallConfig, environ: &Environ, repo
     let log = Logger::stderr();
     let settings = CaptureSettings { repo_root, config, platform, log: log.clone() };
     let (mic_capture, system_capture) = build_captures(&audio.capture_backend, &audio.mic, &settings)?;
-    let data_dir = data_dir(repo_root, environ)?;
+    let data_dir = private_data_dir(repo_root, environ)?;
     let asr = build_asr(&config.asr, &log)?;
     let legacy = legacy_mic_name(environ);
     let env = LiveEnv {
@@ -296,7 +311,7 @@ fn open_storage(
     environ: &Environ,
     repo_root: &Path,
 ) -> Result<(PathBuf, MeetingStorage), String> {
-    let data_dir = data_dir(repo_root, environ)?;
+    let data_dir = private_data_dir(repo_root, environ)?;
     let mut options = storage_options(config, environ);
     options.external_paths = external_paths(&config.web.external_meetings_paths);
     let storage = MeetingStorage::new(&data_dir.join("meetings"), options).map_err(|e| e.to_string())?;

@@ -693,6 +693,17 @@ data paths must not depend on the caller's working directory. `.env` stays
 in the checkout. Historical speaker database files are
 preserved by data migration and backup.
 
+Recog creates the data directory with mode `0700`: `recog setup`,
+`recog service install`, `start` and `restart`, `recog live`, `recog meetings`
+and `recog context` make a missing one that way and change none that exists.
+The files inside keep the default mode, so the directory's own mode is what
+keeps the other accounts of the computer out of the meetings. `recog setup`
+and `recog migrate-data --apply` also take the group's and others' permission
+bits off an existing `~/.recog` and say so. A directory you chose
+(`RECOG_DATA_DIR`, a link in place of `~/.recog`, the checkout of an
+installation not migrated yet) keeps the mode it has: setup tells you when it
+has group's or others' bits, and `chmod go-rwx` on it is yours to run.
+
 Existing installs continue using their entire old data root and print a
 migration hint. If both the checkout and `~/.recog` contain data, startup
 refuses to choose silently. An explicit `RECOG_DATA_DIR` selects that root

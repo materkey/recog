@@ -337,6 +337,16 @@ Without an explicit override, legacy data keeps the entire root in the
 checkout with a migration warning; data in both roots is a fatal conflict.
 Service units pin the resolved root in their environment; re-render and
 restart after changing it. Working directories still point at code.
+Meetings, recordings and logs are written under the root with the default
+mode, so the root's own mode is what keeps another account of the computer
+out of them. Setup, the service commands, live and the commands that open the
+meetings make a missing root with mode 0700 (`data_dir::create_private`) and
+change no directory that exists; a program that creates its own subdirectory
+first (`recog desktop`, `recog copilot`, `recog-web` run by hand against a
+fresh `RECOG_DATA_DIR`) still makes the root with the default mode. Only
+setup and `migrate-data --apply` change a mode (`data_dir::make_private`), and
+only of `~/.recog` itself: a root the person chose (`RECOG_DATA_DIR`, a link,
+the legacy checkout) keeps its mode and gets a notice.
 
 `recog migrate-data` defaults to a dry run; `--apply` requires stopped
 services and manual writers, then renames all data on the same filesystem

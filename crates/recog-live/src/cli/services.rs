@@ -27,8 +27,9 @@ fn run(root: &Path, config: &InstallConfig, env: &Environ, args: &[String]) -> R
     if matches!(action, "stop" | "uninstall") {
         return stop(&manager, &selection.names, action == "uninstall");
     }
-    let logs = super::data_dir(root, env)?.join("logs");
-    dispatch(Context { root, config, env, manager: &manager, logs: &logs }, action, selection)
+    let data = super::data_dir(root, env)?;
+    let logs = data.join("logs");
+    dispatch(Context { root, config, env, manager: &manager, data: &data, logs: &logs }, action, selection)
 }
 
 /// What a service command acts on.
@@ -37,6 +38,7 @@ struct Context<'a> {
     config: &'a InstallConfig,
     env: &'a Environ,
     manager: &'a Manager,
+    data: &'a Path,
     logs: &'a Path,
 }
 
@@ -98,8 +100,14 @@ fn stop(manager: &Manager, names: &[&str], uninstall: bool) -> Result<(), String
     Ok(())
 }
 
+/// The log directory, in a data root made with mode 0700 when it is missing.
+fn make_log_dir(cx: &Context) -> Result<(), String> {
+    recog_core::data_dir::create_private(cx.data).map_err(fail)?;
+    std::fs::create_dir_all(cx.logs).map_err(fail)
+}
+
 fn install_units(cx: &Context) -> Result<(), String> {
-    std::fs::create_dir_all(cx.logs).map_err(fail)?;
+    make_log_dir(cx)?;
     for file in install::render_units(cx.root, cx.env, &cx.manager.dir)? {
         println!("Installed {}", file.display());
     }
@@ -203,7 +211,7 @@ fn activate(cx: &Context, restart: bool, mut selection: Selection) -> Result<(),
     if selection.names.is_empty() {
         return Err("No installed services; run recog service install".into());
     }
-    std::fs::create_dir_all(cx.logs).map_err(fail)?;
+    make_log_dir(cx)?;
     let failures: Vec<String> = selection
         .names
         .iter()

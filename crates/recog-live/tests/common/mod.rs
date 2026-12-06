@@ -30,6 +30,15 @@ pub fn place_recog(program: &Path) {
     }
 }
 
+/// `program` started under the usual umask (022), whatever the umask of the tests'
+/// caller: the modes of what the program creates are part of what the tests check,
+/// and under a stricter umask a directory made open would pass for a private one.
+pub fn under_usual_umask(program: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", r#"umask 022 && exec "$0" "$@""#]).arg(program);
+    command
+}
+
 /// An interpreter for the stub children of the process tests (plain stdlib
 /// scripts): the executable behind `python3` on PATH, so that a version manager's
 /// shim does not slow every child's start past the tests' timing. None skips them.
