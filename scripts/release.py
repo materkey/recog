@@ -26,6 +26,27 @@ def asset(tag, platform_name):
     return f"recog-{tag}-{platform_name}.tar.gz"
 
 
+def copy_tracked(destination, *paths):
+    """Copy the tracked files the working tree has, all of them or those under `paths`."""
+    files = subprocess.check_output(["git", "ls-files", "-z", "--", *paths], cwd=ROOT)
+    for raw in files.split(b"\0"):
+        name = raw.decode()
+        if name and os.path.lexists(ROOT / name):
+            (destination / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, destination / name, follow_symlinks=False)
+
+
+def extension_source(directory):
+    """Copy the tracked files into `directory`; return the extension's directory there.
+
+    The extension imports modules of the web UI, so its own directory does not
+    build alone. Every tracked file is what a fresh clone holds, and CI builds
+    the extension from one.
+    """
+    copy_tracked(directory)
+    return directory / "browser-extension"
+
+
 def archive(tag, output, binaries):
     target = {("Darwin", "arm64"): "macos-arm64", ("Linux", "x86_64"): "linux-x86_64"}[
         (platform.system(), platform.machine())
@@ -73,12 +94,7 @@ def archive(tag, output, binaries):
             "crates/recog-live/macos",
             "crates/recog-zoom/macos",
         ]
-        files = subprocess.check_output(["git", "ls-files", "-z", "--", *resources], cwd=ROOT)
-        for raw in files.split(b"\0"):
-            if raw:
-                name = raw.decode()
-                (tree / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / name, tree / name)
+        copy_tracked(tree, *resources)
         if target == "macos-arm64":
             mac = tree / "crates/recog-live/macos"
             subprocess.run([tree / "bin/recog", "__package-macos-apps", tree], check=True)
@@ -107,10 +123,7 @@ def archive(tag, output, binaries):
                 subprocess.run([*swift, mac / source, "-o", tree / "bin" / name], check=True)
         # Build the extension outside the checkout. The temporary build has no
         # installation binary or configuration to inject developer-specific hosts.
-        ext = Path(directory) / "source/browser-extension"
-        shutil.copytree(
-            ROOT / "browser-extension", ext, ignore=shutil.ignore_patterns("dist", "node_modules")
-        )
+        ext = extension_source(Path(directory) / "source")
         env = {
             **os.environ,
             "RECOG_CONFIG_FILE": str(ext / "absent.toml"),
