@@ -12,6 +12,11 @@ await jest.unstable_mockModule('./platforms/index.js', () => ({
     waitForConference: () => new Promise(() => {}),
   }),
 }));
+// Records whether Recog's panel was on the page each time the notice was asked for.
+const noticeCalls = [];
+await jest.unstable_mockModule('./stale_extension.js', () => ({
+  showStaleExtensionNotice: () => noticeCalls.push(!!document.querySelector('.ktalk-ai-panel')),
+}));
 const { state } = await import('./state.js');
 const { addAiTab, getKtalkChatTabs, removeKtalkUi, handleTranscriptHistory, handleCopilotStatus, handleCopilotReply } = await import('./ui.js');
 const { init } = await import('./init.js');
@@ -440,6 +445,17 @@ test('Copilot open over pill tabs - KTalk redraws the whole card - recovery retu
   expect(document.querySelector('.ktalk-ai-panel.active')).toBeNull();
   expect(state.isCopilotActive).toBe(false);
   expect(shown(document.querySelector('nav-outlet-stepper'))).toBe(true);
+});
+
+test('Recog panel on the page - KTalk redraws the whole card - the stale-load notice is asked for at once with the rebuilt panel', async () => {
+  await openCardChat(PILLS_CARD);
+  noticeCalls.length = 0;
+
+  document.querySelector('.nav-screen-card').outerHTML = PILLS_CARD;
+  await Promise.resolve();
+
+  expect(document.querySelector('.ktalk-ai-panel')).not.toBeNull();
+  expect(noticeCalls).toContain(true);
 });
 
 test('tabs bar drawn before its tabs - the tabs arrive - Recog is added after them', async () => {

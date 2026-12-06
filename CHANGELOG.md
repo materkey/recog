@@ -60,6 +60,19 @@ reasoning.
   that one directory change; access given in other ways, such as an
   access-control list on macOS, is not looked at, and a mode that cannot be
   changed is reported and stops neither setup nor a recording.
+- **Recog's panel says when Chrome runs an older load of the extension.**
+  Chrome reads the extension's manifest and content script once, when it
+  loads the extension, and keeps them until Reload in `chrome://extensions`,
+  so after an update a new conference host or a changed content script could
+  silently not work. On a call page whose extension load predates the files
+  on disk, Recog's panel now shows a line naming the extension and asking to
+  press ↻ in `chrome://extensions` and to reload the call's tab after the
+  call; on KTalk it sits under the Transcript and Copilot switch, on the
+  other platforms under the floating panel's header. This update changes the
+  content script itself, so the line appears once until you reload the
+  extension: after `git pull`, `cargo setup`, then Reload in
+  `chrome://extensions` and reload open call tabs; after a release update,
+  Reload in `chrome://extensions` once.
 
 ## 2026-12-05
 

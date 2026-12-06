@@ -8,6 +8,7 @@ import { ensureDebugPanel, updateDebugPanel } from './debug/panel.js';
 import { getPlatformAdapter, getPlatform, getPlatformDisplayName, isJitsiPlatform } from './platforms/index.js';
 import { showVas3kPrejoinState, showVas3kWaitingState } from './ui-vas3k.js';
 import { watchControlsDock } from './controls_dock.js';
+import { showStaleExtensionNotice } from './stale_extension.js';
 
 const AI_CONTENT_RECOVERY = [
   { selector: '.ktalk-transcript-content', stateKey: 'transcriptContentElement', create: createTranscriptContent },
@@ -182,6 +183,7 @@ function recoverKtalkUi() {
     }
   }
   syncAiViewWithPanel();
+  showStaleExtensionNotice();
 }
 
 function setupUI() {
@@ -390,6 +392,7 @@ export function init() {
         setupUI();
         floatingUiInitialized = true;
       }
+      showStaleExtensionNotice();
     } else {
       // For KTalk: check tab exists
       recoverKtalkUi();

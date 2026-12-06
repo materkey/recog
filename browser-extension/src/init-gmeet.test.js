@@ -23,6 +23,8 @@ let sendMeetingLeave;
 let state;
 
 const conference = { platform: 'gmeet' };
+// Records whether the floating panel was on the page each time the stale-load notice was asked for.
+const noticeCalls = [];
 
 const fakeAdapter = {
   roomPage: false,
@@ -57,6 +59,10 @@ beforeAll(async () => {
     detectPlatform: jest.fn(() => 'gmeet'),
     isJitsiPlatform: jest.fn(() => true),
     resetAdapter: jest.fn(),
+  }));
+  await jest.unstable_mockModule('./stale_extension.js', () => ({
+    __esModule: true,
+    showStaleExtensionNotice: () => noticeCalls.push(!!document.querySelector('.jitsi-transcript-panel')),
   }));
   // Keep init() from opening a real WebSocket to the bridge.
   await jest.unstable_mockModule('./ws.js', () => ({
@@ -109,6 +115,16 @@ test('room page - init interval ticks - floating panel is created', () => {
   jest.advanceTimersByTime(2000);
 
   expect(document.querySelector('.jitsi-transcript-panel')).not.toBeNull();
+});
+
+test('room page - init interval ticks - the stale-load notice is asked for with the floating panel', () => {
+  fakeAdapter.roomPage = true;
+  noticeCalls.length = 0;
+
+  init();
+  jest.advanceTimersByTime(2000);
+
+  expect(noticeCalls).toContain(true);
 });
 
 test('landing page - waitForConference gives up - no retry is scheduled', async () => {
