@@ -20,6 +20,8 @@ reasoning.
   `chrome://extensions`, and reload a call's tab that was already open. For
   [KTalk Desktop](docs/desktop-ktalk.md) run `bin/recog desktop enable --app …`
   again and restart KTalk.
+- In a KTalk call the Transcript and Copilot switches under Recog's tab are
+  plain text with a line under the open one, on the chat's own background.
 
 ## 2026-12-05
 

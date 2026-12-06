@@ -159,11 +159,15 @@ export function injectStyles() {
       .slide-menu-wrapper :has(> .ktalk-ai-panel.active) > :not(.ktalk-ai-panel):not(:has(.ktalk-ai-tab-wrapper)) {
         display: none !important;
       }
+      /* Transcript and Copilot switch the view inside Recog's tab, so they are a
+         quieter form than the tabs above them: text on the chat's own background
+         with a line under the open one, starting where the text of the first tab
+         starts. A filled shape here would be a second highlight right under the
+         selected tab. */
       .ktalk-ai-subnav {
         display: flex;
-        gap: 4px;
-        padding: 8px 12px;
-        background: rgb(52, 52, 52);
+        gap: 16px;
+        padding: 0 16px;
         border-bottom: 1px solid rgba(255,255,255,0.1);
         flex: 0 0 auto;
       }
@@ -171,24 +175,26 @@ export function injectStyles() {
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 0 12px;
-        height: 26px;
+        padding: 0;
+        height: 32px;
+        margin-bottom: -1px;
         border: none;
-        border-radius: 13px;
         background: transparent;
+        box-shadow: inset 0 -2px 0 transparent;
         color: rgba(255, 255, 255, 0.6);
-        font-size: 12px;
-        font-weight: 600;
+        font-size: 13px;
+        font-weight: 500;
+        line-height: 18px;
         font-family: "Lab Grotesque", Arial, Helvetica, "Tahoma sans-serif";
         cursor: pointer;
-        transition: background 0.15s, color 0.15s;
+        transition: color 0.15s, box-shadow 0.15s;
       }
-      .ktalk-ai-subtab:hover {
-        color: rgba(255, 255, 255, 0.85);
+      .ktalk-ai-subtab:hover,
+      .ktalk-ai-subtab.active {
+        color: rgba(255, 255, 255, 0.8);
       }
       .ktalk-ai-subtab.active {
-        background: rgba(255, 255, 255, 0.12);
-        color: rgba(255, 255, 255, 0.9);
+        box-shadow: inset 0 -2px 0 rgba(255, 255, 255, 0.8);
       }
       .ktalk-ai-panel-body {
         flex: 1;
