@@ -65,6 +65,24 @@ export default [
     },
   },
   {
+    // Google Meet enforces Trusted Types: a plain string assigned as HTML
+    // throws there, while jsdom in the tests accepts it.
+    files: ['browser-extension/src/**/*.js'],
+    ignores: ['browser-extension/src/**/*.test.js'],
+    rules: {
+      'no-restricted-syntax': ['error',
+        {
+          selector: "AssignmentExpression[left.property.name=/^(innerHTML|outerHTML)$/]:not([right.callee.name='toTrustedHtml'])",
+          message: 'Wrap HTML in toTrustedHtml() from utils.js: Google Meet enforces Trusted Types.',
+        },
+        {
+          selector: "CallExpression[callee.property.name='insertAdjacentHTML']:not([arguments.1.callee.name='toTrustedHtml'])",
+          message: 'Wrap HTML in toTrustedHtml() from utils.js: Google Meet enforces Trusted Types.',
+        },
+      ],
+    },
+  },
+  {
     files: ['browser-extension/src/audio-worklet/**/*.js'],
     languageOptions: { globals: globals.audioWorklet },
   },
@@ -111,5 +129,18 @@ export default [
   {
     files: ['**/*.cjs'],
     languageOptions: { sourceType: 'commonjs', globals: globals.node },
+  },
+  {
+    // A committed `.only` silently skips the rest of its file.
+    files: ['**/*.test.js', '**/*.test.cjs', 'tests/**/*.js', 'browser-extension/src/test-setup.js'],
+    rules: {
+      'no-restricted-properties': ['error',
+        ...['describe', 'it', 'test'].map((object) => ({
+          object,
+          property: 'only',
+          message: 'Remove .only before committing: it skips the other tests.',
+        })),
+      ],
+    },
   },
 ];
