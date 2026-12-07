@@ -114,7 +114,7 @@ export function attachAllFromConf(conf) {
 }
 
 export function dispose() {
-  for (const [pid, entry] of analysers) {
+  for (const entry of analysers.values()) {
     try { entry.source.disconnect(); } catch (e) { /* ok */ }
   }
   analysers.clear();

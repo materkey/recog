@@ -19,7 +19,6 @@ let createCopilotContent;
 let handleCopilotReply;
 let handleCopilotStatus;
 let initPlatformUI;
-let ensureVas3kCopilotHost;
 let setVas3kView;
 
 beforeAll(async () => {
@@ -35,7 +34,7 @@ beforeAll(async () => {
 
   state = (await import('./state.js')).state;
   ({ createCopilotContent, handleCopilotReply, handleCopilotStatus, initPlatformUI } = await import('./ui.js'));
-  ({ ensureVas3kCopilotHost, setVas3kView } = await import('./ui-vas3k.js'));
+  ({ setVas3kView } = await import('./ui-vas3k.js'));
 });
 
 function resetCopilotState() {

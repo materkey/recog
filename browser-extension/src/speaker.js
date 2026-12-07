@@ -1,7 +1,7 @@
 import { state, constants } from './state.js';
 import { sendUpdate } from './utils.js';
 import { sendWsSpeakerUpdate, sendWsParticipants } from './ws_api.js';
-import { getPlatformAdapter, getPlatform, isJitsiPlatform } from './platforms/index.js';
+import { getPlatformAdapter, isJitsiPlatform } from './platforms/index.js';
 import { updateVas3kSpeakerStatus, showVas3kWaitingState } from './ui-vas3k.js';
 import { isSpeech, getFlatness } from './audio-analyzer.js';
 import { getJoinRejectionStatus } from './meeting.js';

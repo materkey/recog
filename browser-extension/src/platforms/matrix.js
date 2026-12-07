@@ -445,9 +445,8 @@ export class ElementCallAdapter {
     const room = this._ensureRoom();
     if (!room) return null;
 
-    let speaking = null;
     const active = room.activeSpeakers || [];
-    speaking = active.find((p) => p && p.isSpeaking) || active[0] || null;
+    let speaking = active.find((p) => p && p.isSpeaking) || active[0] || null;
     if (!speaking) {
       for (const p of this._livekitParticipants()) {
         if (p?.isSpeaking) {

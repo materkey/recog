@@ -72,7 +72,7 @@
     }
     await new Promise((r) => setTimeout(r, INTERVAL_MS));
   }
-  try { await ctx.close(); } catch (_) {}
+  try { await ctx.close(); } catch (_) { /* the probe's result does not depend on closing */ }
 
   return probes.map((p) => {
     const rms = p.rms;

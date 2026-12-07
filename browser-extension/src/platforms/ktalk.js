@@ -365,7 +365,7 @@ export class KTalkAdapter {
     }
 
     // Subscribe to individual participant speaking state
-    conf._participantsMap?.forEach((p, key) => {
+    conf._participantsMap?.forEach((p) => {
       if (p._activeSpeaker$?.subscribe) {
         const sub = p._activeSpeaker$.subscribe(() => callback());
         this.subscriptions.push(sub);

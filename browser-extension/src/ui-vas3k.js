@@ -7,9 +7,7 @@
 
 import { state } from './state.js';
 import { getUncertainSuffix, escapeHtml, toTrustedHtml } from './utils.js';
-import { sendWsMessage } from './ws_api.js';
 
-let panelVisible = true;
 let isDragging = false;
 let dragOffset = { x: 0, y: 0 };
 
@@ -430,13 +428,11 @@ export function createFloatingPanel() {
   closeBtn.addEventListener('click', () => {
     panel.classList.add('hidden');
     toggleBtn.style.display = 'flex';
-    panelVisible = false;
   });
 
   toggleBtn.addEventListener('click', () => {
     panel.classList.remove('hidden');
     toggleBtn.style.display = 'none';
-    panelVisible = true;
   });
 
   // Sub-tab bar: Transcript | Copilot. Clicking a tab switches the panel's
