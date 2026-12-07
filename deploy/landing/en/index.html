@@ -78,21 +78,12 @@
 
     <section class="how wrap" id="copilot" aria-labelledby="copilot-title">
       <h2 id="copilot-title">Hints during the call</h2>
-      <div class="flow agent-flow">
-        <div class="input">
-          <h3>The call is on</h3>
-          <p>Vera: “We still need to print the captions for the photos.”<br>Misha: “Yes, definitely.”</p>
-        </div>
-        <span class="connector" aria-hidden="true"><i></i></span>
-        <div class="processor">
-          <h3>Copilot</h3>
-          <p>Claude Code or Codex reads the transcript as the meeting goes and writes when there is a reason: someone addressed you by name, a task has no owner or deadline, the participants missed a risk.</p>
-        </div>
-        <span class="connector" aria-hidden="true"><i></i></span>
-        <div class="output">
-          <h3>A hint on the call page</h3>
-          <blockquote>“Nobody has taken on the photo captions, and there is no deadline.”</blockquote>
-          <p>You can ask Copilot questions yourself in the same chat.</p>
+      <div class="example">
+        <p>Copilot reads the transcript as the meeting goes and writes on the call page when there is a reason: someone addressed you by name, a task has no owner or deadline, the participants missed a risk. You can ask Copilot questions yourself in the same chat.</p>
+        <div class="exchange">
+          <p><b>Vera</b><span>We still need to print the captions for the photos.</span></p>
+          <p><b>Misha</b><span>Yes, definitely.</span></p>
+          <p class="reply"><b>Copilot</b><span>Nobody has taken on the photo captions, and there is no deadline.</span></p>
         </div>
       </div>
       <p class="recording">Copilot sends the transcript to Claude Code or Codex under your subscription. It starts at every meeting when the AI functions setting is <span lang="ru">«По кнопке и после каждой встречи»</span> (on request and after every meeting), and it needs tmux. When to give hints is set in <span lang="ru">«Промпты и модели»</span> (prompts and models).</p>
@@ -100,21 +91,11 @@
 
     <section class="how wrap" id="agent" aria-labelledby="agent-title">
       <h2 id="agent-title">Ask an agent about past meetings</h2>
-      <div class="flow agent-flow">
-        <div class="input">
-          <h3>Your question</h3>
-          <p>“Who has the keys to the exhibition hall?”</p>
-        </div>
-        <span class="connector" aria-hidden="true"><i></i></span>
-        <div class="processor">
-          <h3>Search across meetings</h3>
-          <p>With the skill that comes with Recog, a Claude Code or Codex agent searches saved transcripts by words, dates and participants.</p>
-        </div>
-        <span class="connector" aria-hidden="true"><i></i></span>
-        <div class="output">
-          <h3>Misha has the keys</h3>
-          <blockquote>“At ten. I have the keys, I’ll meet you at the entrance.”</blockquote>
-          <a class="quote-source" href="../images/meeting.webp">“Preparing the photo exhibition” · 10:12:12</a>
+      <div class="example">
+        <p>With the skill that comes with Recog, a Claude Code or Codex agent searches saved transcripts by words, dates and participants.</p>
+        <div class="exchange">
+          <p><b>You</b><span>Who has the keys to the exhibition hall?</span></p>
+          <p class="reply"><b>Agent</b><span>Misha has the keys: “At ten. I have the keys, I’ll meet you at the entrance.” <a class="quote-source" href="../images/meeting.webp">“Preparing the photo exhibition” · 10:12:12</a></span></p>
         </div>
       </div>
       <details class="skill-help">

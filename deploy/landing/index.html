@@ -78,21 +78,12 @@
 
     <section class="how wrap" id="copilot" aria-labelledby="copilot-title">
       <h2 id="copilot-title">Подсказки во время звонка</h2>
-      <div class="flow agent-flow">
-        <div class="input">
-          <h3>Идёт звонок</h3>
-          <p>Вера: «Надо ещё напечатать подписи к фотографиям».<br>Миша: «Да, обязательно».</p>
-        </div>
-        <span class="connector" aria-hidden="true"><i></i></span>
-        <div class="processor">
-          <h3>Copilot</h3>
-          <p>Claude Code или Codex читает расшифровку по ходу встречи и пишет, когда есть повод: к вам обратились по имени, у задачи нет ответственного или срока, участники упустили риск.</p>
-        </div>
-        <span class="connector" aria-hidden="true"><i></i></span>
-        <div class="output">
-          <h3>Подсказка на странице звонка</h3>
-          <blockquote>«Подписи к фотографиям никто не взял на себя, и срок не назван».</blockquote>
-          <p>В том же чате Copilot можно спросить и самому.</p>
+      <div class="example">
+        <p>Copilot читает расшифровку по ходу встречи и пишет на странице звонка, когда есть повод: к вам обратились по имени, у задачи нет ответственного или срока, участники упустили риск. В том же чате Copilot можно спросить и самому.</p>
+        <div class="exchange">
+          <p><b>Вера</b><span>Надо ещё напечатать подписи к фотографиям.</span></p>
+          <p><b>Миша</b><span>Да, обязательно.</span></p>
+          <p class="reply"><b>Copilot</b><span>Подписи к фотографиям никто не взял на себя, и срок не назван.</span></p>
         </div>
       </div>
       <p class="recording">Copilot отправляет расшифровку в Claude Code или Codex под вашей подпиской. Он запускается на каждой встрече, если в настройках AI-функций выбрано «По кнопке и после каждой встречи», и ему нужен tmux. Когда подсказывать, меняется в «Промпты и модели».</p>
@@ -100,21 +91,11 @@
 
     <section class="how wrap" id="agent" aria-labelledby="agent-title">
       <h2 id="agent-title">Спросите агента о прошлых встречах</h2>
-      <div class="flow agent-flow">
-        <div class="input">
-          <h3>Ваш вопрос</h3>
-          <p>«У кого ключи от зала для фотовыставки?»</p>
-        </div>
-        <span class="connector" aria-hidden="true"><i></i></span>
-        <div class="processor">
-          <h3>Поиск по встречам</h3>
-          <p>Со скиллом из комплекта Recog агент Claude Code или Codex ищет реплики в сохранённых расшифровках по словам, датам и участникам.</p>
-        </div>
-        <span class="connector" aria-hidden="true"><i></i></span>
-        <div class="output">
-          <h3>Ключи у Миши</h3>
-          <blockquote>«В десять. Ключи у меня, я встречу тебя у входа».</blockquote>
-          <a class="quote-source" href="images/meeting.webp">«Подготовка фотовыставки» · 10:12:12</a>
+      <div class="example">
+        <p>Со скиллом из комплекта Recog агент Claude Code или Codex ищет реплики в сохранённых расшифровках по словам, датам и участникам.</p>
+        <div class="exchange">
+          <p><b>Вы</b><span>У кого ключи от зала для фотовыставки?</span></p>
+          <p class="reply"><b>Агент</b><span>Ключи у Миши: «В десять. Ключи у меня, я встречу тебя у входа». <a class="quote-source" href="images/meeting.webp">«Подготовка фотовыставки» · 10:12:12</a></span></p>
         </div>
       </div>
       <details class="skill-help">

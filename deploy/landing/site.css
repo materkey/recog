@@ -126,8 +126,15 @@ h2 { font-size: clamp(38px, 4vw, 58px); line-height: 1.04; }
 .merge::before { content: ""; position: absolute; inset: 24% 50% 24% 0; border: solid var(--arrow); border-width: 1.5px 1.5px 1.5px 0; border-radius: 0 4px 4px 0; }
 .merge i { width: 50%; right: 0; }
 .recording { max-width: 86ch; font-size: 14px; color: var(--muted); }
-.agent-flow blockquote { margin: 8px 0; font-size: 15px; }
-.quote-source { font-size: 13px; }
+.example { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.16fr); gap: 20px clamp(36px, 5.5vw, 80px); align-items: start; margin: 26px 0 22px; }
+.example > p { max-width: 44ch; font-size: 17px; }
+.exchange { padding-left: clamp(16px, 2vw, 24px); border-left: 2px solid var(--line); }
+.exchange p { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: 0 14px; }
+.exchange p + p { margin-top: 8px; }
+.exchange b { font-weight: 600; color: var(--muted); }
+.exchange .reply { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.exchange .reply b { color: var(--link); }
+.quote-source { display: block; margin-top: 4px; font-size: 13px; }
 .skill-help { max-width: 68ch; }
 .install-grid { display: grid; grid-template-columns: 1fr .88fr; gap: clamp(32px, 8vw, 105px); align-items: start; margin-top: 26px; }
 .install-copy h3 { font-size: 22px; letter-spacing: -.025em; }
@@ -150,7 +157,7 @@ code { font-size: .91em; overflow-wrap: anywhere; }
 .footer { flex-wrap: wrap; gap: 8px 24px; }
 @media (max-width: 760px) {
   .wrap { width: min(580px, calc(100% - 36px)); }
-  .hero, .install-grid { grid-template-columns: 1fr; }
+  .hero, .install-grid, .example { grid-template-columns: 1fr; }
   .hero { padding-block: 33px; gap: 26px; }
   h1 { font-size: clamp(50px, 10.6vw, 68px); }
   .intro p { margin-top: 14px; }
@@ -168,6 +175,7 @@ code { font-size: .91em; overflow-wrap: anywhere; }
 /* На телефоне шапке не хватает места, а до разделов легко докрутить. */
 @media (max-width: 480px) {
   .masthead nav a[href^="#"] { display: none; }
+  .exchange p { grid-template-columns: 4.4em minmax(0, 1fr); gap: 0 10px; }
 }
 @media (max-width: 420px) {
   .masthead, .footer { padding-block: 12px; }
