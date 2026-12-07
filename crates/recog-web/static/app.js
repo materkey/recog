@@ -3040,7 +3040,7 @@ function switchIncrementVersion(meetingId, promptId, version) {
     }
 
     document.querySelectorAll('#version-tabs .version-tab-btn').forEach(function(btn) {
-        btn.classList.toggle('active', parseInt(btn.dataset.version) === version);
+        btn.classList.toggle('active', parseInt(btn.dataset.version, 10) === version);
     });
 
     loadIncrementContent(meetingId, promptId, version);

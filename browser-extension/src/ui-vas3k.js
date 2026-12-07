@@ -9,7 +9,7 @@ import { state } from './state.js';
 import { getUncertainSuffix, escapeHtml, toTrustedHtml } from './utils.js';
 
 let isDragging = false;
-let dragOffset = { x: 0, y: 0 };
+const dragOffset = { x: 0, y: 0 };
 
 // Optional hook invoked when the user clicks the Copilot sub-tab. Registered
 // by ui.js (which owns the copilot subsystem) so a tab click can lazily build
@@ -655,9 +655,10 @@ export function toggleVas3kFollow() {
  */
 export function highlightVas3kLine(lineId) {
   const lines = document.querySelectorAll('.jitsi-transcript-line');
+  const target = String(lineId);
   lines.forEach((line, index) => {
     const dataId = line.dataset.lineId;
-    if (dataId == lineId || index + 1 == lineId) {
+    if (dataId === target || String(index + 1) === target) {
       line.classList.add('highlighted');
       line.scrollIntoView({ behavior: 'smooth', block: 'center' });
 

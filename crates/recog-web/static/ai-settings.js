@@ -251,9 +251,11 @@
 
     function reportFailure(failure) {
         if (failure.status === 409) setConflict();
-        else error(failure.name === 'AbortError'
-            ? 'Сервер не ответил вовремя. Обновите настройки перед повторным сохранением.'
-            : failure.message || 'Нет соединения с сервисом настроек.');
+        else {
+            error(failure.name === 'AbortError'
+                ? 'Сервер не ответил вовремя. Обновите настройки перед повторным сохранением.'
+                : failure.message || 'Нет соединения с сервисом настроек.');
+        }
     }
 
     async function refresh() {

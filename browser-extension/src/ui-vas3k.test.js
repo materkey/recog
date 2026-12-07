@@ -319,7 +319,7 @@ describe('Transcript Panel Layout', () => {
     const style = window.getComputedStyle(button);
 
     // Font should be small
-    expect(parseInt(style.fontSize)).toBeLessThanOrEqual(12);
+    expect(parseInt(style.fontSize, 10)).toBeLessThanOrEqual(12);
   });
 });
 

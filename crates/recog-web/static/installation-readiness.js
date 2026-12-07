@@ -14,8 +14,8 @@
             const rows = await response.json();
             list.replaceChildren(...rows.map(row => {
                 const item = document.createElement('li');
-                const status = row.ready ? 'готово' : row.required ? 'требует настройки' : 'необязательно';
-                item.textContent = row.name + ': ' + status + (row.hint ? ' · ' + row.hint : '');
+                const readiness = row.ready ? 'готово' : row.required ? 'требует настройки' : 'необязательно';
+                item.textContent = row.name + ': ' + readiness + (row.hint ? ' · ' + row.hint : '');
                 return item;
             }));
             permissions.hidden = window.self !== window.top || response.headers.get('recog-permissions-origin') !== location.origin;

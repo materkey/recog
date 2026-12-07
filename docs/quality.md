@@ -93,9 +93,10 @@ run also builds the dependencies with instrumentation.
   unrelated existing formatting debt is preserved. Tests and quality scripts
   participate in this check too. Nothing is automatically reformatted by the gate.
 - New ESLint findings in JavaScript (`*.js`, `*.cjs`, `*.mjs`) fail the same
-  way: `eslint:recommended` from `scripts/quality-eslint.config.mjs`, compared
-  against the merge base line by line like Ruff. There is no JavaScript
-  formatter check. Generated bundles are excluded.
+  way: `eslint:recommended` and the stricter rules of
+  `scripts/quality-eslint.config.mjs`, compared against the merge base line by
+  line like Ruff. There is no JavaScript formatter check. Generated bundles are
+  excluded.
 - A file that git reads as moved since the merge base (`git diff -M`: renamed, at
   least half of it unchanged) is compared with itself under its former name: its
   functions and duplicate pairs are the baseline's, not new ones, and its existing

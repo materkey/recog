@@ -46,12 +46,14 @@ function harness({ increments = { summary: [meta()] }, fetch: fetchOverride } = 
                 if (id === 'ai-saved-view .modal-tabs') queries.set('#ai-saved-view .modal-tabs .tab-btn', buttons);
                 if (id === 'ai-provider-tabs') queries.set('#ai-provider-tabs .tab-btn', buttons);
                 if (id === 'version-tabs') queries.set('#version-tabs .version-tab-btn', buttons);
-                if (id === 'ai-new-content') queries.set('#ai-new-content .ai-tab-content',
-                    [...value.matchAll(/id="(ai-response-[^"]+)" class="([^"]+)"/g)].map(([, childId, className]) => {
-                        const child = get(childId);
-                        child.classList.toggle('active', className.includes('active'));
-                        return child;
-                    }));
+                if (id === 'ai-new-content') {
+                    queries.set('#ai-new-content .ai-tab-content',
+                        [...value.matchAll(/id="(ai-response-[^"]+)" class="([^"]+)"/g)].map(([, childId, className]) => {
+                            const child = get(childId);
+                            child.classList.toggle('active', className.includes('active'));
+                            return child;
+                        }));
+                }
             },
         };
         return el;

@@ -16,6 +16,28 @@ const unused = {
   destructuredArrayIgnorePattern: '^_',
 };
 
+// Rules beyond eslint:recommended that catch mistakes rather than enforce a
+// taste. `==` stays allowed against null, which also matches undefined.
+const strict = {
+  'array-callback-return': 'error',
+  curly: ['error', 'multi-line'],
+  'default-case-last': 'error',
+  eqeqeq: ['error', 'always', { null: 'ignore' }],
+  'no-constructor-return': 'error',
+  'no-else-return': 'error',
+  'no-lonely-if': 'error',
+  'no-self-compare': 'error',
+  'no-sequences': 'error',
+  'no-shadow': 'error',
+  'no-throw-literal': 'error',
+  'no-unmodified-loop-condition': 'error',
+  'no-unreachable-loop': 'error',
+  'no-useless-concat': 'error',
+  'no-useless-return': 'error',
+  'prefer-const': 'error',
+  radix: 'error',
+};
+
 export default [
   {
     ignores: ['**/node_modules/**', 'browser-extension/dist/**', 'browser-extension/injected.js'],
@@ -23,7 +45,7 @@ export default [
   {
     files: ['**/*.js', '**/*.cjs', '**/*.mjs'],
     ...js.configs.recommended,
-    rules: { ...js.configs.recommended.rules, 'no-unused-vars': ['error', unused] },
+    rules: { ...js.configs.recommended.rules, ...strict, 'no-unused-vars': ['error', unused] },
   },
   {
     // Bundled by webpack into the conference page, the extension's own pages

@@ -333,13 +333,11 @@ export function updateSpeakerStatus(conf) {
       state.currentSpeaker = activeSpeaker.id;
       state.speakingStartTime = Date.now();
     }
-  } else {
-    if (state.currentSpeaker && state.speakingStartTime) {
-      const prevName = getParticipantName(conf, state.currentSpeaker);
-      addToHistory(prevName, state.currentSpeaker, Date.now() - state.speakingStartTime);
-      state.currentSpeaker = null;
-      state.speakingStartTime = null;
-    }
+  } else if (state.currentSpeaker && state.speakingStartTime) {
+    const prevName = getParticipantName(conf, state.currentSpeaker);
+    addToHistory(prevName, state.currentSpeaker, Date.now() - state.speakingStartTime);
+    state.currentSpeaker = null;
+    state.speakingStartTime = null;
   }
 
   const participants = getParticipantsList(conf);
