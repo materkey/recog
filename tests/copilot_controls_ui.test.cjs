@@ -226,3 +226,18 @@ test('stream closed - spawn clicked - offline error and the input stays usable',
     assert.equal(p.$('copilot-input').disabled, false);
     assert.equal(p.$('copilot-panel').style.display, 'flex');
 });
+
+test('online panel - opening checks idle time and reset clears old bubbles without losing a draft', () => {
+    const p = livePage();
+    p.online();
+    p.receive({ type: 'copilot_chat_echo', text: 'старое', request_id: 'old', created_at: 10 });
+    p.type('черновик');
+    p.$('copilot-btn').click();
+    assert.equal(p.sentOf('copilot_panel_open').length, 1);
+    assert.equal(p.messages().length, 1);
+    p.receive({ type: 'copilot_dialog_reset', dialog_id: 'd', request_id: '' });
+    assert.equal(p.messages().length, 0);
+    assert.equal(p.$('copilot-input').value, 'черновик');
+    p.$('copilot-btn').click();
+    assert.equal(p.sentOf('copilot_panel_open').length, 1);
+});

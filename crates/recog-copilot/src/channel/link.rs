@@ -90,6 +90,10 @@ impl EventQueue {
         dropped
     }
 
+    pub(super) fn clear(&self) {
+        self.items().clear();
+    }
+
     /// The oldest event, without waiting.
     pub fn try_get(&self) -> Option<Map> {
         self.items().pop_front()

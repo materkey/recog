@@ -523,8 +523,16 @@ async fn given_copilot_switched_off_when_chat_spawn_or_late_reply_arrives_then_n
     let (channel, channel_client) = h.add(Role::Channel);
     let (relay, _s) = h.add(Role::Supervisor);
     h.bridge.force_manual_copilot_active(true);
+    h.bridge.set_pending_request("outstanding", "meeting");
     h.policy.set(Ok(policy("Be brief.", "rev-off", false)));
     h.process(r#"{"type": "ai_settings_refresh"}"#, Some(&sub)).await.unwrap();
+    assert!(subscriber.of_type("copilot_dialog_reset").is_empty());
+    assert!(
+        subscriber
+            .of_type("copilot_status")
+            .iter()
+            .any(|f| str_of(f, "request_id") == "outstanding" && str_of(f, "status") == "error")
+    );
     let manual_after_refresh = h.bridge.manual_copilot_active();
     let relayed_on_refresh = relay.frames();
     let acked = last(&subscriber);

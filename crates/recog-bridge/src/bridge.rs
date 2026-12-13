@@ -109,6 +109,7 @@ pub(crate) struct State {
     pub identity: Value,
     pub policy: CopilotPolicy,
     pub manual_copilot_active: bool,
+    pub dialog: crate::dialog::Dialog,
     pub agent: AgentMerge,
     /// request_id → meeting id at forwarding (`""` for none), `stale:`-prefixed once
     /// that meeting ended.
@@ -256,6 +257,7 @@ impl Bridge {
             identity,
             policy,
             manual_copilot_active: false,
+            dialog: Default::default(),
             agent: AgentMerge::default(),
             pending: IndexMap::new(),
             transcript: TranscriptBuffer::default(),
@@ -476,6 +478,8 @@ impl Bridge {
         let mut st = self.st();
         if st.manual_copilot_active != active {
             st.manual_copilot_active = active;
+            st.dialog.last_activity = None;
+            st.dialog.waiting = None;
             st.agent.sessions_zero_since = None;
         }
     }

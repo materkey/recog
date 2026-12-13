@@ -104,3 +104,34 @@ test('page reloaded before the frontend service restarted - replies without dial
     t.receive({ type: 'copilot_reply', request_id: 'r2', kind: 'assistant', text: 'второй', created_at: CREATED_AT });
     assert.deepEqual(t.dialog().map(m => m.text), ['первый', 'второй']);
 });
+
+test('idle chat - reset on first question - keeps its placeholder and forgets the old conversation', () => {
+    const t = tab();
+    t.receive({ type: 'copilot_history', frames: [question, reply] });
+    const requestId = t.ask('новый вопрос');
+    const reset = { type: 'copilot_dialog_reset', dialog_id: 'reset', request_id: requestId };
+    t.receive(reset);
+    t.receive({ ...question, dialog_id: 'new-q', request_id: requestId });
+    t.receive({ ...reply, dialog_id: 'new-r', request_id: requestId, text: 'новый ответ' });
+    t.receive(reset);
+    assert.deepEqual(t.dialog().map(m => m.text), ['новый вопрос', 'новый ответ']);
+});
+
+test('unread history - new dialog in another tab - messages and unread dot clear together', () => {
+    const t = tab();
+    t.receive(question);
+    t.receive(reply);
+    t.receive({ type: 'copilot_dialog_reset', dialog_id: 'reset', request_id: null });
+    assert.deepEqual(t.dialog(), []);
+    assert.equal(t.dot.hidden, true);
+});
+
+test('panel opened - question sent before reset arrives - first answer resolves the new placeholder', () => {
+    const t = tab();
+    t.receive({ type: 'copilot_history', frames: [question, reply] });
+    const requestId = t.ask('вопрос сразу после открытия');
+    t.receive({ type: 'copilot_dialog_reset', dialog_id: 'reset', request_id: '' });
+    t.receive({ ...question, dialog_id: 'next-q', request_id: requestId });
+    t.receive({ ...reply, dialog_id: 'next-r', request_id: requestId });
+    assert.deepEqual(t.dialog().map(m => m.text), ['вопрос сразу после открытия', 'к выводам']);
+});

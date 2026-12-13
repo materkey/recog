@@ -128,6 +128,13 @@ enum IdKey {
 }
 
 impl IdKey {
+    fn request_id(&self) -> Option<RequestId> {
+        match self {
+            IdKey::Int(n) => i64::try_from(*n).map(NumberOrString::Number).ok(),
+            IdKey::Str(s) => Some(NumberOrString::String(s.as_str().into())),
+        }
+    }
+
     fn of(id: &RequestId) -> Self {
         match id {
             NumberOrString::Number(n) => IdKey::Int(i128::from(*n)),
@@ -553,6 +560,7 @@ pub struct McpServer {
     pub link: Arc<BridgeLink>,
     /// `_server_instances`, in creation order.
     sessions: Mutex<Vec<Arc<Session>>>,
+    fresh_agent: Mutex<Option<(Value, HashSet<String>)>>,
     security: Option<Security>,
     pub ping_interval: Duration,
 }
@@ -562,6 +570,7 @@ impl McpServer {
         McpServer {
             link,
             sessions: Mutex::new(Vec::new()),
+            fresh_agent: Mutex::new(None),
             security: Security::for_host(host),
             ping_interval: PING_INTERVAL,
         }
@@ -569,6 +578,38 @@ impl McpServer {
 
     fn sessions(&self) -> MutexGuard<'_, Vec<Arc<Session>>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Snapshot the old clients before the supervisor replaces the manual agent.
+    pub(super) fn expect_fresh_agent(&self, generation: Option<&Value>) {
+        *self.fresh_agent.lock().unwrap_or_else(PoisonError::into_inner) = generation.map(|generation| {
+            let old = self.sessions().iter().map(|s| s.id.clone()).collect();
+            (generation.clone(), old)
+        });
+    }
+
+    /// Claude opens a push stream. Codex starts polling for an event instead.
+    fn note_ready(&self, session: &Session) {
+        let mut waiting = self.fresh_agent.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.as_ref().is_none_or(|(_, old)| old.contains(&session.id)) {
+            return;
+        }
+        let Some((generation, old)) = waiting.take() else { return };
+        drop(waiting);
+        // A previous stream may still be writable. Retire it (and any old
+        // long poll) before the bridge releases the first new question.
+        for id in old {
+            if let Some(previous) = self.remove_session(&id) {
+                previous.terminate();
+            }
+        }
+        let link = self.link.clone();
+        tokio::spawn(async move {
+            let mut frame = Map::new();
+            frame.insert("type", Value::from(recog_core::protocol::COPILOT_DIALOG_READY));
+            frame.insert("generation", generation);
+            link.send(&frame).await;
+        });
     }
 
     /// The sessions in creation order (`_server_instances.values()`).
@@ -760,10 +801,7 @@ impl McpServer {
 
     /// What `ServerSession` does with a request before (and instead of) its handler.
     fn dispatch_request(&self, session: &Arc<Session>, id: &IdKey, method: &str, params: &Value, raw: &str) {
-        let request_id = match id {
-            IdKey::Int(n) => i64::try_from(*n).map(NumberOrString::Number).ok(),
-            IdKey::Str(s) => Some(NumberOrString::String(s.as_str().into())),
-        };
+        let request_id = id.request_id();
         let parsed = serde_json::from_str::<ClientJsonRpcMessage>(raw).ok().filter(|_| request_id.is_some());
         let (started, initialized) = {
             let state = session.state();
@@ -778,7 +816,12 @@ impl McpServer {
                     reply(JsonRpcMessage::response(rmcp::model::ServerResult::EmptyResult(().into()), request_id));
                 }
             }
-            Verdict::Forward(parsed) => self.forward_request(session, id, method, *parsed, started),
+            Verdict::Forward(parsed) => {
+                self.forward_request(session, id, method, *parsed, started);
+                if method == "tools/call" && params.get("name").and_then(Value::as_str) == Some("await_copilot_event") {
+                    self.note_ready(session);
+                }
+            }
         }
     }
 
@@ -843,11 +886,7 @@ impl McpServer {
             if !cancelled {
                 return;
             }
-            let request_id = match &key {
-                IdKey::Int(n) => i64::try_from(*n).map(NumberOrString::Number).ok(),
-                IdKey::Str(s) => Some(NumberOrString::String(s.as_str().into())),
-            };
-            if let Some(request_id) = request_id {
+            if let Some(request_id) = key.request_id() {
                 session.reply(&key, &JsonRpcMessage::error(super::handler::request_cancelled(), Some(request_id)));
             }
         } else if !FORWARDED_NOTIFICATIONS.contains(&method) {
@@ -898,6 +937,7 @@ impl McpServer {
             token
         };
         let id = session.id.clone();
+        self.note_ready(&session);
         let guard = GetStreamGuard { session, token };
         sse_response(receiver, self.ping_interval, &id, Some(guard))
     }

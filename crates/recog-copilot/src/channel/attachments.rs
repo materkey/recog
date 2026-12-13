@@ -250,6 +250,10 @@ impl Attachments {
         self.entries().retain(|e| e.request_id != request_id);
     }
 
+    pub(super) fn reset_dialog(&self, keep: Option<&str>) {
+        self.entries().retain(|entry| Some(entry.request_id.as_str()) == keep);
+    }
+
     pub fn clear(&self) {
         self.entries().clear();
     }

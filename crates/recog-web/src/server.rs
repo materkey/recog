@@ -36,7 +36,8 @@ use crate::watch::FsWatcher;
 use crate::{host_check, json, live_stream, permissions_window, routes, static_files};
 
 /// Frames a browser may send upstream through the live stream.
-pub const INBOUND_COPILOT_TYPES: [&str; 4] = [
+pub const INBOUND_COPILOT_TYPES: [&str; 5] = [
+    protocol::COPILOT_PANEL_OPEN,
     protocol::COPILOT_CHAT_MESSAGE,
     protocol::COPILOT_SPAWN_REQUEST,
     protocol::COPILOT_STOP_REQUEST,
@@ -52,6 +53,7 @@ pub const COPILOT_DIALOG_LIMIT: usize = 200;
 pub struct CopilotRelay {
     pub primer: Option<String>,
     pub dialog: VecDeque<Value>,
+    pub dialog_reset: Option<String>,
     /// The bridge of the current link said, in its latest agent-state frame, that it
     /// relays images pasted into the chat.
     pub chat_images: bool,
@@ -211,6 +213,10 @@ impl AppState {
         Some(json::unicode(&Value::Object(frame)))
     }
 
+    pub fn dialog_reset(&self) -> Option<String> {
+        self.relay().dialog_reset.clone()
+    }
+
     /// The `copilot_history` frame, when there is a dialog.
     #[must_use]
     pub fn dialog_history(&self) -> Option<String> {
@@ -240,6 +246,14 @@ impl AppState {
             }
             (Some(protocol::AI_SETTINGS_APPLIED | protocol::AI_SETTINGS_ERROR), Some(frame)) => {
                 return self.ai_settings.handle_frame(frame).await.map_err(|e| e.to_string());
+            }
+            (Some(protocol::COPILOT_DIALOG_RESET), Some(frame)) => {
+                let mut reset = frame.clone();
+                reset.insert("dialog_id", Value::from(uuid::Uuid::new_v4().simple().to_string()));
+                raw = json::unicode(&Value::Object(reset));
+                let mut relay = self.relay();
+                relay.dialog.clear();
+                relay.dialog_reset = Some(raw.clone());
             }
             (Some(kind), Some(frame)) if COPILOT_DIALOG_TYPES.contains(&kind) => {
                 raw = self.remember_dialog_frame(frame);

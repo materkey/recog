@@ -227,6 +227,10 @@ pub trait GoldenTap: Send + Sync {
 pub trait MeetingStore: Send + Sync {
     fn current_meeting_id(&self) -> Option<String>;
     fn current_meeting_path(&self) -> Option<PathBuf>;
+    /// Only stores with evidence of a continuous background recording may confirm it.
+    fn is_earlier_silence_split(&self, _earlier: &str, _current: &str) -> bool {
+        false
+    }
     /// `_load_meta()`.
     ///
     /// # Errors
@@ -261,6 +265,9 @@ impl MeetingStore for MeetingStorage {
     }
     fn current_meeting_path(&self) -> Option<PathBuf> {
         MeetingStorage::current_meeting_path(self)
+    }
+    fn is_earlier_silence_split(&self, earlier: &str, current: &str) -> bool {
+        MeetingStorage::is_earlier_silence_split(self, earlier, current)
     }
     fn load_meta(&self) -> Result<Value, String> {
         MeetingStorage::load_meta(self).map_err(|e| e.to_string())

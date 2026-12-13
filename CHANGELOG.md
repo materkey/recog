@@ -7,6 +7,17 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-13
+
+### Changed
+
+- After 30 minutes without a question or answer, opening the manual Copilot
+  panel or sending a question starts a fresh chat and agent session. Conference
+  chats have no idle timeout. Run `cargo setup` and reload open Live tabs.
+- Manual Copilot replies now stay with their question when the assistant
+  copies an earlier recording's identifier and Recog can verify that only
+  silence split the recordings.
+
 ## 2026-12-06
 
 ### Action required

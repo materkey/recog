@@ -57,7 +57,13 @@ fn subscribe(app: &App, subscriber: FakeSubscriber) -> Arc<FakeSubscriber> {
 
 #[tokio::test]
 async fn whitelisted_frames_when_the_subscriber_sends_then_relayed_verbatim_without_reply() {
-    for kind in ["copilot_chat_message", "copilot_spawn_request", "copilot_stop_request", "copilot_chat_image_part"] {
+    for kind in [
+        "copilot_panel_open",
+        "copilot_chat_message",
+        "copilot_spawn_request",
+        "copilot_stop_request",
+        "copilot_chat_image_part",
+    ] {
         let app = App::new();
         app.state.on_bridge_frame(bridge_primer(true)).await.unwrap();
         let subscriber = subscribe(&app, FakeSubscriber::default());
@@ -550,4 +556,22 @@ async fn status_frame_when_forwarded_then_it_is_not_part_of_the_dialog() {
     app.state.on_bridge_frame(agent_state("online")).await.unwrap();
 
     assert!(app.state.copilot.lock().unwrap().dialog.is_empty());
+}
+
+#[tokio::test]
+async fn shared_dialog_when_reset_then_reconnecting_tab_receives_only_new_questions() {
+    let app = App::new();
+    for frame in dialog_frames() {
+        app.state.on_bridge_frame(frame.into()).await.unwrap();
+    }
+    app.state.on_bridge_frame(r#"{"type":"copilot_dialog_reset","request_id":"new"}"#.into()).await.unwrap();
+    assert!(app.state.dialog_history().is_none());
+    app.state.on_bridge_frame(r#"{"type":"copilot_chat_echo","request_id":"new","text":"next"}"#.into()).await.unwrap();
+    let mut ws = connect(app.serve().await, &[]).await.unwrap();
+    assert_eq!(text(&receive(&mut ws).await, "type"), "init");
+    assert_eq!(text(&receive(&mut ws).await, "type"), "copilot_dialog_reset");
+    let history = receive(&mut ws).await;
+    let Value::Array(frames) = get(&history, "frames") else { panic!() };
+    assert_eq!(frames.len(), 1);
+    assert_eq!(text(&frames[0], "request_id"), "new");
 }

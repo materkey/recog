@@ -149,6 +149,10 @@ impl Bridge {
             | protocol::SUPERVISOR_HELLO
             | protocol::COPILOT_AGENT_STATUS
             | protocol::CLAUDE_SESSIONS => self.process_session_frame(msg_type, data, client).await,
+            protocol::COPILOT_PANEL_OPEN | protocol::COPILOT_DIALOG_READY => {
+                self.process_dialog_frame(msg_type, data, client).await;
+                Ok(())
+            }
             protocol::COPILOT_CHANNEL_HELLO
             | protocol::COPILOT_CHAT_MESSAGE
             | protocol::COPILOT_CHANNEL_REPLY
@@ -183,6 +187,16 @@ impl Bridge {
             }
             protocol::COPILOT_CHANNEL_REPLY | protocol::COPILOT_CHANNEL_STATUS => !self.policy_enabled(),
             _ => false,
+        }
+    }
+
+    async fn process_dialog_frame(&self, kind: &str, data: &Map, client: Option<&Arc<Client>>) {
+        match kind {
+            protocol::COPILOT_PANEL_OPEN if self.policy_enabled() && self.is_subscriber(client) => {
+                self.prepare_dialog(client, "").await;
+            }
+            protocol::COPILOT_DIALOG_READY => self.dialog_ready(data, client),
+            _ => {}
         }
     }
 

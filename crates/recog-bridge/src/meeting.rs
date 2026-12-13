@@ -51,7 +51,7 @@ struct JoinSwitch {
 
 impl Bridge {
     /// Marks pending Copilot requests of `meeting_id` stale; returns how many.
-    fn mark_stale(&self, meeting_id: Option<&str>, skip_stale: bool) -> usize {
+    pub(crate) fn mark_stale(&self, meeting_id: Option<&str>, skip_stale: bool) -> usize {
         let Some(meeting_id) = meeting_id else { return 0 };
         let mut st = self.st();
         let mut count = 0;
@@ -260,15 +260,20 @@ impl Bridge {
         // Segment ids restart at 1 per meeting.
         self.clear_transcript_buffer();
         let started = self.meeting_started_frame(switch.meeting_id.as_deref(), title.clone());
+        self.announce_meeting_start(switch.meeting_id.as_deref(), started).await;
+        self.st().tick = Some(TickState::new(switch.meeting_id.clone(), title, self.now()));
+        Ok(())
+    }
+
+    async fn announce_meeting_start(&self, meeting_id: Option<&str>, started: Value) {
         // The manual mirror and its requests go before the first send can let a
         // late reply in; the webapp hears of it after the lifecycle.
         let preempted = self.preempt_manual_copilot(false).await;
+        self.conference_dialog(meeting_id).await;
         self.emit_lifecycle(started).await;
         if preempted {
             self.notify_manual_copilot_preempted().await;
         }
-        self.st().tick = Some(TickState::new(switch.meeting_id.clone(), title, self.now()));
-        Ok(())
     }
 
     /// A meeting joined: a direct switch to another meeting strands the old meeting's

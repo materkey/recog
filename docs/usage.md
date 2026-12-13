@@ -448,6 +448,17 @@ copilot session — on Linux the session runs in its own transient
 restarted supervisor re-adopts it. An explicit Stop in the web UI (or
 `recog service stop` / `uninstall`) ends it.
 
+### When Copilot starts a new chat
+
+Outside a conference, 30 minutes without a question or answer makes the next
+panel opening or question start a new dialog and a fresh agent. Reading an
+open panel never clears it. Closing the panel, switching tabs and pauses in
+the audio do not count as chat activity. Stop ends the manual chat.
+
+The Live tabs share the dialog. During a conference it lasts for the meeting,
+even after long quiet periods. A different conference starts a new dialog.
+Starting a new chat does not delete recordings or the provider's local logs.
+
 ### Pictures in the Copilot chat
 
 A picture pasted (Cmd+V) into the question field of the Copilot chat, in the

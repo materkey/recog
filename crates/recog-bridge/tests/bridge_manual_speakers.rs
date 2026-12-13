@@ -628,6 +628,84 @@ async fn given_manual_chat_in_flight_when_orphan_meeting_rotates_before_reply_th
     assert_eq!(str_field(&replies[0], "text"), Some("ответ"));
 }
 
+async fn reply_naming_recording(h: &Harness, old: &str) {
+    h.process(
+        &format!(
+            r#"{{"type":"copilot_channel_reply","request_id":"q","kind":"reply","text":"answer","meeting_id":"{old}"}}"#
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn manual_chat_when_reply_names_an_earlier_split_then_only_the_same_active_dialog_accepts_it() {
+    for (active, restart) in [(true, false), (false, false), (true, true)] {
+        let h = Harness::new();
+        let dir = tempfile::tempdir().unwrap();
+        let storage = common::real_storage(dir.path(), h.clock.clone());
+        let old = storage.current_meeting_id().unwrap();
+        let split = || {
+            storage
+                .append_segment(&recog_core::meeting_storage::NewSegment { text: "hello".into(), ..Default::default() })
+                .unwrap();
+            storage.split_on_silence_timeout().unwrap().unwrap()
+        };
+        split();
+        split();
+        h.bridge.set_meeting_storage(storage.clone());
+        h.add(Role::Channel);
+        let (sub, client) = h.add(Role::Subscriber);
+        h.bridge.force_manual_copilot_active(true);
+        h.process(r#"{"type":"copilot_chat_message","request_id":"q","text":"question"}"#, Some(&client))
+            .await
+            .unwrap();
+        if !active {
+            h.bridge.force_manual_copilot_active(false);
+        }
+        if restart {
+            h.add(Role::Supervisor);
+            h.process(r#"{"type":"copilot_stop_request","request_id":"stop"}"#, Some(&client)).await.unwrap();
+            h.process(r#"{"type":"copilot_spawn_request","request_id":"start"}"#, Some(&client)).await.unwrap();
+            assert!(h.bridge.manual_copilot_active());
+        }
+
+        reply_naming_recording(&h, &old).await;
+
+        let replies = copilot_frames(&sub, "copilot_reply", None);
+        let errors = copilot_frames(&sub, "copilot_status", Some("error"));
+        if active && !restart {
+            assert_eq!(replies.len(), 1);
+            assert_eq!(field(&replies[0], "meeting_id"), &Value::Null);
+            assert_eq!(str_field(&replies[0], "text"), Some("answer"));
+            assert!(errors.is_empty());
+        } else {
+            assert!(replies.is_empty());
+            assert_eq!(errors.len(), 1);
+        }
+        assert_eq!(pending(&h, "q"), None);
+    }
+}
+
+#[tokio::test]
+async fn active_manual_chat_when_reply_names_a_previous_conference_then_reject_it() {
+    let h = Harness::new();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = common::real_storage(dir.path(), h.clock.clone());
+    let old = storage.on_meeting_join("https://ktalk.test/room", Some("Standup"), "ktalk").unwrap().unwrap();
+    storage.on_ktalk_leave("leave").unwrap();
+    h.bridge.set_meeting_storage(storage);
+    h.bridge.force_manual_copilot_active(true);
+    h.bridge.set_pending_request("q", "");
+    let (sub, _) = h.add(Role::Subscriber);
+
+    reply_naming_recording(&h, &old).await;
+
+    assert!(copilot_frames(&sub, "copilot_reply", None).is_empty());
+    assert_eq!(copilot_frames(&sub, "copilot_status", Some("error")).len(), 1);
+}
+
 // ---- spawn against dead supervisors and conference races ----
 
 #[tokio::test]
@@ -1258,4 +1336,144 @@ async fn given_golden_recorder_when_client_sends_a_frame_and_invalid_json_and_le
     assert_eq!(kinds, ["connect", "frame", "disconnect"]);
     assert!(events.iter().all(|e| field(e, "client") == &Value::Int(1)));
     assert_eq!(str_field(field(&events[1], "data"), "type"), Some("clock_sync"));
+}
+
+#[tokio::test]
+async fn idle_manual_dialog_when_panel_opens_or_question_arrives_then_wait_for_a_fresh_agent_once() {
+    for open in [true, false] {
+        let h = Harness::new();
+        let (sub, client) = h.add(Role::Subscriber);
+        let (channel, channel_client) = h.add(Role::Channel);
+        let (sup, _) = h.add(Role::Supervisor);
+        h.bridge.force_manual_copilot_active(true);
+        let panel = r#"{"type":"copilot_panel_open"}"#;
+        let question = r#"{"type":"copilot_chat_message","request_id":"new","text":"new question"}"#;
+        h.process(r#"{"type":"copilot_chat_message","request_id":"q","text":"old"}"#, Some(&client)).await.unwrap();
+        h.clock.advance(120.);
+        h.process(r#"{"type":"copilot_channel_reply","request_id":"q","text":"answer","kind":"reply"}"#, None)
+            .await
+            .unwrap();
+        h.clock.advance(1799.);
+        h.process(panel, Some(&client)).await.unwrap();
+        assert!(sup.frames().is_empty());
+        h.clock.advance(1.);
+        assert!(copilot_frames(&sub, "copilot_dialog_reset", None).is_empty());
+
+        let interaction = h.process(if open { panel } else { question }, Some(&client));
+        let restart = async {
+            assert!(wait_for(|| sup.frames().len() == 2).await);
+            assert_eq!(frame_type(&sup.frames()[0]), Some("copilot_stop_request"));
+            assert_eq!(frame_type(&sup.frames()[1]), Some("copilot_spawn_request"));
+            assert_eq!(copilot_frames(&channel, "copilot_user_message", None).len(), 1);
+            let reset = copilot_frames(&sub, "copilot_dialog_reset", None);
+            assert_eq!(reset.len(), 1);
+            assert_eq!(str_field(&reset[0], "request_id"), Some(if open { "" } else { "new" }));
+            let ready = r#"{"type":"copilot_dialog_ready","generation":1}"#;
+            h.process(ready, Some(&channel_client)).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(interaction, restart);
+        result.unwrap();
+        if open {
+            h.process(question, Some(&client)).await.unwrap();
+        }
+        h.process(panel, Some(&client)).await.unwrap();
+        assert_eq!(sup.frames().len(), 2);
+        assert!(wait_for(|| copilot_frames(&channel, "copilot_user_message", None).len() == 2).await);
+        let sent = copilot_frames(&channel, "copilot_user_message", None);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(str_field(&sent[1], "request_id"), Some("new"));
+    }
+}
+
+#[tokio::test]
+async fn conference_when_panel_opens_after_three_hours_then_no_reset_or_restart() {
+    let h = Harness::new();
+    let (sub, client) = h.add(Role::Subscriber);
+    let (sup, _) = h.add(Role::Supervisor);
+    h.add(Role::Extension);
+    h.add(Role::Channel);
+    h.bridge.set_meeting_storage(ktalk_storage("conference", "Standup", "ktalk"));
+    h.process(r#"{"type":"copilot_chat_message","request_id":"q","text":"hello"}"#, Some(&client)).await.unwrap();
+    h.clock.advance(10800.);
+    h.process(r#"{"type":"copilot_panel_open"}"#, Some(&client)).await.unwrap();
+    h.process(r#"{"type":"copilot_chat_message","request_id":"q2","text":"next"}"#, Some(&client)).await.unwrap();
+    assert!(sup.frames().is_empty());
+    assert!(copilot_frames(&sub, "copilot_dialog_reset", None).is_empty());
+    assert_eq!(pending(&h, "q2").as_deref(), Some("conference"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_dialog_when_startup_exceeds_first_timeout_then_retry_waits_for_the_same_agent() {
+    let h = Harness::new();
+    let (sub, client) = h.add(Role::Subscriber);
+    let (channel, channel_client) = h.add(Role::Channel);
+    let (sup, _) = h.add(Role::Supervisor);
+    h.bridge.force_manual_copilot_active(true);
+    h.process(r#"{"type":"copilot_chat_message","request_id":"old","text":"old"}"#, Some(&client)).await.unwrap();
+    h.clock.advance(1800.);
+    h.process(r#"{"type":"copilot_chat_message","request_id":"new","text":"new"}"#, Some(&client)).await.unwrap();
+    assert_eq!(copilot_frames(&channel, "copilot_user_message", None).len(), 1);
+    assert_eq!(pending(&h, "new"), None);
+    assert_eq!(pending(&h, "old").as_deref(), Some("stale:"));
+    tokio::time::sleep(Duration::from_secs(31)).await;
+    let errors = copilot_frames(&sub, "copilot_status", Some("error"));
+    assert_eq!(str_field(&errors[0], "request_id"), Some("new"));
+    h.process(r#"{"type":"copilot_chat_message","request_id":"retry","text":"retry"}"#, Some(&client)).await.unwrap();
+    assert_eq!(sup.frames().len(), 2);
+    assert_eq!(copilot_frames(&channel, "copilot_user_message", None).len(), 1);
+    h.process(r#"{"type":"copilot_dialog_ready","generation":1}"#, Some(&channel_client)).await.unwrap();
+    assert!(wait_for(|| pending(&h, "retry").is_some()).await);
+    assert_eq!(copilot_frames(&channel, "copilot_user_message", None).len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_question_when_stop_arrives_during_startup_then_it_cancels_the_wait_immediately() {
+    let h = Harness::new();
+    let (sub, client) = h.add(Role::Subscriber);
+    let (channel, channel_client) = h.add(Role::Channel);
+    let (sup, _) = h.add(Role::Supervisor);
+    h.bridge.force_manual_copilot_active(true);
+    h.process(r#"{"type":"copilot_chat_message","request_id":"old","text":"old"}"#, Some(&client)).await.unwrap();
+    h.clock.set_micros(h.clock.micros() + 3_600_000_000);
+    let start = tokio::time::Instant::now();
+    h.process(r#"{"type":"copilot_chat_message","request_id":"next","text":"next"}"#, Some(&client)).await.unwrap();
+    h.process(r#"{"type":"copilot_stop_request","request_id":"stop"}"#, Some(&client)).await.unwrap();
+    assert_eq!(sup.frames().len(), 3);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    h.process(r#"{"type":"copilot_dialog_ready","generation":1}"#, Some(&channel_client)).await.unwrap();
+    settle().await;
+    assert_eq!(copilot_frames(&channel, "copilot_user_message", None).len(), 1);
+    assert!(copilot_frames(&sub, "copilot_status", Some("error")).is_empty());
+}
+
+#[tokio::test]
+async fn idle_dialog_without_supervisor_when_restart_fails_then_question_can_retry() {
+    let h = Harness::new();
+    let (sub, client) = h.add(Role::Subscriber);
+    let (channel, _) = h.add(Role::Channel);
+    h.bridge.force_manual_copilot_active(true);
+    h.process(r#"{"type":"copilot_chat_message","request_id":"old","text":"old"}"#, Some(&client)).await.unwrap();
+    h.clock.advance(1800.);
+    let question = r#"{"type":"copilot_chat_message","request_id":"next","text":"next"}"#;
+
+    h.process(question, Some(&client)).await.unwrap();
+    let errors = copilot_frames(&sub, "copilot_status", Some("error"));
+    assert_eq!(str_field(&errors[0], "request_id"), Some("next"));
+    assert_eq!(pending(&h, "next"), None);
+    assert_eq!(copilot_frames(&channel, "copilot_user_message", None).len(), 1);
+
+    let (sup, _) = h.add(Role::Supervisor);
+    h.process(question, Some(&client)).await.unwrap();
+    assert_eq!(sup.of_type("copilot_spawn_request").len(), 1);
+}
+
+#[tokio::test]
+async fn unknown_request_when_direct_answer_arrives_then_report_failure_without_showing_it() {
+    let h = Harness::new();
+    let (sub, _) = h.add(Role::Subscriber);
+    reply_naming_recording(&h, "old").await;
+    assert!(sub.of_type("copilot_reply").is_empty());
+    let errors = copilot_frames(&sub, "copilot_status", Some("error"));
+    assert_eq!(errors.len(), 1);
+    assert_eq!(str_field(&errors[0], "request_id"), Some("q"));
 }

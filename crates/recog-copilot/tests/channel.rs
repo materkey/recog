@@ -1288,3 +1288,51 @@ async fn socket_lost_when_snapshot_waits_then_connection_dropped_error() {
     // then
     assert_eq!(waiter.await.unwrap().0, json!({"ok": false, "error": "bridge connection dropped"}));
 }
+
+#[tokio::test]
+async fn reset_when_old_client_reconnects_then_only_a_new_session_can_signal_readiness() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    let (server, address) = mcp_endpoint(link.clone()).await;
+    let socket = RecordingSocket::new();
+    link.set_socket(Some(socket.clone()));
+    let old = initialize(address).await;
+    handle_inbound(br#"{"type":"copilot_user_message","text":"old"}"#, &link, Some(&server)).await;
+    handle_inbound(br#"{"type":"copilot_dialog_reset","request_id":"q","generation":7}"#, &link, Some(&server)).await;
+    assert!(link.events.is_empty());
+    let _old_stream = open_get_stream(address, &old).await;
+    assert!(socket.frames().is_empty());
+    let fresh = initialize(address).await;
+    let mut fresh_stream = open_get_stream(address, &fresh).await;
+    assert!(wait_for(|| !socket.frames().is_empty()).await);
+    assert_eq!(socket.frames(), [object(r#"{"type":"copilot_dialog_ready","generation":7}"#)]);
+    assert_eq!(server.broadcast("first question", &Map::new()), 1);
+    assert_eq!(fresh_stream.recv().await.unwrap()["params"]["content"], "first question");
+}
+
+#[tokio::test]
+async fn idle_dialog_when_a_new_agent_polls_then_it_signals_readiness_without_a_push_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    let (server, address) = mcp_endpoint(link.clone()).await;
+    let socket = RecordingSocket::new();
+    link.set_socket(Some(socket.clone()));
+    handle_inbound(br#"{"type":"copilot_dialog_reset","request_id":"","generation":8}"#, &link, Some(&server)).await;
+    let fresh = initialize(address).await;
+    let poll = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"await_copilot_event","arguments":{"timeout_seconds":0}}});
+    post(address, Some(&fresh), &poll).await.events().await;
+    assert!(wait_for(|| !socket.frames().is_empty()).await);
+    assert_eq!(socket.frames(), [object(r#"{"type":"copilot_dialog_ready","generation":8}"#)]);
+}
+
+#[tokio::test]
+async fn question_queued_during_rejoin_when_same_meeting_resumes_then_only_a_dialog_boundary_discards_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = link_in(&dir);
+    handle_inbound(br#"{"type":"meeting_ended","meeting_id":"same"}"#, &link, None).await;
+    handle_inbound(br#"{"type":"copilot_user_message","request_id":"q"}"#, &link, None).await;
+    handle_inbound(br#"{"type":"meeting_started","meeting_id":"same"}"#, &link, None).await;
+    assert_eq!(link.events.len(), 3);
+    handle_inbound(br#"{"type":"copilot_dialog_reset","request_id":null}"#, &link, None).await;
+    assert!(link.events.is_empty());
+}

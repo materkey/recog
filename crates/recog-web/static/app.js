@@ -912,6 +912,10 @@ const views = {
                     handleCopilotDialogFrame(msg);
                     break;
 
+                case 'copilot_dialog_reset':
+                    resetCopilotDialog(msg);
+                    break;
+
                 case 'copilot_history':
                     handleCopilotHistory(msg);
                     break;
@@ -1390,6 +1394,9 @@ function updateCopilotStopButton(stopBtn) {
 }
 
 function openCopilotPanel() {
+    if (!copilotState.panelOpen && copilotState.agentState !== 'offline') {
+        sendCopilotFrame({ type: 'copilot_panel_open' });
+    }
     copilotState.panelOpen = true;
     const panel = copilotEl('copilot-panel');
     copilotApplyPanelRect();
@@ -1799,6 +1806,12 @@ async function deliverCopilotImages(ws, requestId, frame, images) {
 function copilotCheckImagesRelayed(requestId) {
     const pending = copilotState.pending.get(requestId);
     if (pending && pending.imageCount && !pending.imagesRelayed) {
+        // The bridge holds the question until the replacement agent connects.
+        if (pending.readyTimeoutMs) {
+            setTimeout(() => copilotCheckImagesRelayed(requestId), pending.readyTimeoutMs);
+            pending.readyTimeoutMs = 0;
+            return;
+        }
         copilotFailPlaceholder(requestId, CopilotImages.NOT_RELAYED);
     }
 }
@@ -1827,6 +1840,27 @@ function handleCopilotDialogFrame(frame) {
     }
 }
 
+// The first question after an idle period may already be on screen when the
+// bridge starts the new dialog. Preserve its placeholder and pasted previews.
+function resetCopilotDialog(frame) {
+    if (frame.dialog_id && frame.dialog_id === copilotState.lastReset) return;
+    copilotState.lastReset = frame.dialog_id;
+    for (const [id, pending] of copilotState.pending) {
+        // An open or another tab's question can trigger the reset while this
+        // tab's first question is already in transit.
+        if (frame.request_id == null || (pending.echoed && id !== frame.request_id)) {
+            copilotState.pending.delete(id);
+        }
+    }
+    copilotState.messages = copilotState.messages.filter(msg => copilotState.pending.has(msg.request_id));
+    copilotState.seenDialogIds.clear();
+    copilotState.unread = false;
+    updateCopilotUnreadDot();
+    const el = getCopilotMessagesEl();
+    if (el) el.innerHTML = '<div class="copilot-empty">Сообщений пока нет.</div>';
+    for (const msg of copilotState.messages) renderCopilotMessage(msg);
+}
+
 // Replayed frames were read elsewhere or earlier: the dot stays as it was.
 function handleCopilotHistory(data) {
     const unread = copilotState.unread;
@@ -1847,6 +1881,8 @@ function copilotQuestionShown(requestId) {
 // A question asked elsewhere. Its reply arrives as an ordinary append, since
 // only the asking tab holds a placeholder; this tab's own question is on screen.
 function handleCopilotChatEcho(data) {
+    const pending = copilotState.pending.get(data.request_id);
+    if (pending) pending.echoed = true;
     copilotNoteImagesEcho(data);
     if (copilotQuestionShown(data.request_id)) return;
     const question = {
@@ -2037,7 +2073,15 @@ function handleCopilotRequestProgress(data, status) {
     }
 }
 
+function handleCopilotAgentWait(data) {
+    const pending = copilotState.pending.get(data.request_id);
+    if (!pending) return;
+    pending.readyTimeoutMs = data.ready_timeout_ms;
+    updateCopilotMessage(pending.assistantId, { status: 'working', text: 'Запускается новый диалог…' });
+}
+
 const COPILOT_STATUS_HANDLERS = new Map([
+    ['waiting_for_agent', handleCopilotAgentWait],
     ['agent_state', handleCopilotAgentStateFrame],
     ['channel_connected', handleCopilotChannelConnected],
     ['conference_active', handleCopilotConferenceActive],

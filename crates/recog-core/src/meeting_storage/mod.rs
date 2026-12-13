@@ -282,6 +282,8 @@ pub fn external_paths(entries: &[String]) -> Vec<(PathBuf, Option<String>)> {
 
 struct Inner {
     current_meeting_id: Option<String>,
+    /// Earlier recordings of this uninterrupted background capture, never conferences.
+    silence_splits: std::collections::HashSet<String>,
     current_meeting_path: Option<PathBuf>,
     segment_counter: i64,
     mode: Map,
@@ -1487,6 +1489,7 @@ impl MeetingStorage {
         fs::create_dir_all(base_path).map_err(|e| StorageError::os(&e, base_path))?;
         let inner = Inner {
             current_meeting_id: None,
+            silence_splits: Default::default(),
             current_meeting_path: None,
             segment_counter: 0,
             mode: Map::new(),
@@ -1509,6 +1512,14 @@ impl MeetingStorage {
     #[must_use]
     pub fn current_meeting_path(&self) -> Option<PathBuf> {
         self.shared.state().current_meeting_path.clone()
+    }
+
+    /// Check the actual transitions observed by this recorder, independent of
+    /// archive edits and without reading the recording history on the bridge thread.
+    #[must_use]
+    pub fn is_earlier_silence_split(&self, earlier: &str, current: &str) -> bool {
+        let inner = self.shared.state();
+        inner.current_meeting_id.as_deref() == Some(current) && inner.silence_splits.contains(earlier)
     }
 
     /// `is_conference_source(source)`.
@@ -1535,6 +1546,7 @@ impl MeetingStorage {
         if mode.recording_policy.gated() {
             map.insert(mode.recording_policy.name(), Value::Bool(true));
         }
+        inner.silence_splits.clear();
         inner.mode = map;
         inner.chunk_duration_ms = Some(mode.chunk_duration_ms);
         let source = if mode.ktalk {
@@ -1558,6 +1570,7 @@ impl MeetingStorage {
         let (parsed, _) = urlparse(url).map_err(StorageError::Value)?;
         let live_id = live_id_of(url, &parsed.path);
         let host = parsed.netloc.clone();
+        inner.silence_splits.clear();
         let need_new_or_reopen =
             inner.current_meeting_path.is_none() || shared.leave_for_join(inner, &live_id, &host, platform)?;
         if need_new_or_reopen {
@@ -1585,6 +1598,7 @@ impl MeetingStorage {
         if inner.current_meeting_path.is_none() {
             return self.shared.create_meeting(inner, "orphan", None);
         }
+        inner.silence_splits.clear();
         let prev = self.shared.end_current_meeting(inner, reason)?;
         self.shared.create_meeting(inner, "orphan", prev.as_deref())
     }
@@ -1600,14 +1614,14 @@ impl MeetingStorage {
             return Ok(None);
         }
         let meta = Shared::load_meta(inner)?;
-        if *item(&meta, "source")? != Value::from("orphan") {
-            return Ok(None);
-        }
-        if pyops::equals_int(item(item(&meta, "stats")?, "segment_count")?, 0) {
+        let Some(count) = orphan_segments(&meta)? else { return Ok(None) };
+        if pyops::equals_int(&count, 0) {
             return Ok(None);
         }
         let prev = self.shared.end_current_meeting(inner, "silence_timeout")?;
-        self.shared.create_meeting(inner, "orphan", prev.as_deref()).map(Some)
+        let next = self.shared.create_meeting(inner, "orphan", prev.as_deref())?;
+        inner.silence_splits.extend(prev);
+        Ok(Some(next))
     }
 
     /// `end_session()`: end the meeting, then wait for title jobs outside the lock.

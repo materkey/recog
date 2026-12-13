@@ -29,6 +29,9 @@ pub const COPILOT_CHAT_ECHO: &str = "copilot_chat_echo";
 pub const COPILOT_REPLY: &str = "copilot_reply";
 pub const COPILOT_STATUS: &str = "copilot_status";
 pub const COPILOT_SPAWN_REQUEST: &str = "copilot_spawn_request";
+pub const COPILOT_PANEL_OPEN: &str = "copilot_panel_open";
+pub const COPILOT_DIALOG_RESET: &str = "copilot_dialog_reset";
+pub const COPILOT_DIALOG_READY: &str = "copilot_dialog_ready";
 pub const COPILOT_STOP_REQUEST: &str = "copilot_stop_request";
 
 // Frame types between the Copilot supervisor and the bridge.

@@ -68,7 +68,7 @@ fn with_identity(bridge: &Bridge, kind: &str, rest: &[(&str, Value)]) -> Value {
 }
 
 impl Bridge {
-    fn is_subscriber(&self, client: Option<&Arc<Client>>) -> bool {
+    pub(crate) fn is_subscriber(&self, client: Option<&Arc<Client>>) -> bool {
         client.is_some_and(|c| self.st().clients.subscribers.contains(&c.id))
     }
 
@@ -210,7 +210,25 @@ impl Bridge {
 
     /// `copilot_chat_message`: a typed question to every channel client, enriched
     /// with the meeting; the webapp tabs see it echoed.
-    pub(crate) async fn on_chat_message(&self, data: &Map, client: Option<&Arc<Client>>) -> Result<(), String> {
+    pub(crate) async fn on_chat_message(
+        self: &Arc<Self>,
+        data: &Map,
+        client: Option<&Arc<Client>>,
+    ) -> Result<(), String> {
+        if self.manual_dialog_expired() {
+            let Some(id) = json::nonempty_str(data.get("request_id")) else { return Ok(()) };
+            let images = chat_image_count(data);
+            if chat_text(data, images).is_none() || self.chat_question_refused(id, images, client).await {
+                return Ok(());
+            }
+            if !self.prepare_dialog(client, id).await || self.hold_for_agent(data, client, id) {
+                return Ok(());
+            }
+        }
+        self.forward_chat(data, client).await
+    }
+
+    pub(crate) async fn forward_chat(&self, data: &Map, client: Option<&Arc<Client>>) -> Result<(), String> {
         let Some(request_id) = json::nonempty_str(data.get("request_id")) else {
             self.log("[KTalk Bridge] copilot_chat_message missing/invalid request_id — ignored");
             return Ok(());
@@ -249,6 +267,9 @@ impl Bridge {
         }
         let outbound = with_identity(self, protocol::COPILOT_USER_MESSAGE, &fields);
         // Published before the first send, so a join re-entering meanwhile can mark it.
+        if meeting_id.is_none() && self.manual_copilot_active() {
+            self.st().dialog.last_activity = Some(self.clock.time());
+        }
         self.st().pending.insert(request_id.to_owned(), meeting_id.clone().unwrap_or_default());
         let message = dumps(&outbound);
         // A channel that has the question's parts gets the question after them.
@@ -347,19 +368,53 @@ impl Bridge {
             self.log("[KTalk Bridge] copilot_channel_reply invalid meeting_id type — ignored");
             return Ok(());
         }
-        let tracked = self.st().pending.get(request_id).cloned();
-        if let Some(scope) = tracked.as_deref().and_then(|t| t.strip_prefix("stale:")) {
-            self.drop_stale_reply(request_id, kind, scope).await;
+        let Some(meeting_id) = self.reply_destination(request_id, kind, meeting_id).await else {
             return Ok(());
-        }
-        if let Some((reply_meeting, current)) = self.other_meeting_of(&meeting_id) {
-            self.drop_other_meeting_reply(request_id, kind, &reply_meeting, &current).await;
-            return Ok(());
-        }
+        };
         let created_at = self.created_at_or_now(data);
         self.broadcast_copilot_frame(&reply_frame(request_id, kind, text, meeting_id, created_at)).await;
         self.st().pending.shift_remove(request_id);
         Ok(())
+    }
+
+    /// Return the validated meeting (null for manual chat), or report a rejected reply.
+    async fn reply_destination(&self, request_id: &str, kind: &str, mut meeting_id: Value) -> Option<Value> {
+        let tracked = self.st().pending.get(request_id).cloned();
+        // A direct answer cannot outlive its request. Unsolicited notes use
+        // their own kinds and have no pending question.
+        if kind == "reply" && tracked.is_none() {
+            self.log(&format!("[KTalk Bridge] Dropped reply without pending request_id={request_id}"));
+            self.broadcast_copilot_frame(&status_frame(
+                request_id,
+                "error",
+                "Не удалось сопоставить ответ с вопросом.",
+            ))
+            .await;
+            return None;
+        }
+        if let Some(scope) = tracked.as_deref().and_then(|t| t.strip_prefix("stale:")) {
+            self.drop_stale_reply(request_id, kind, scope).await;
+            return None;
+        }
+        let manual = tracked.as_deref() == Some("") && self.manual_copilot_active();
+        if let Some((reply_meeting, current)) = self.other_meeting_of(&meeting_id) {
+            // A manual question has no meeting. The assistant may have copied a
+            // recording id from a transcript it read before a silence split.
+            if manual && self.reply_names_silence_split(kind, &reply_meeting, &current) {
+                meeting_id = Value::Null;
+            } else {
+                self.drop_other_meeting_reply(request_id, kind, &reply_meeting, &current).await;
+                return None;
+            }
+        }
+        if manual {
+            self.st().dialog.last_activity = Some(self.clock.time());
+        }
+        Some(meeting_id)
+    }
+
+    fn reply_names_silence_split(&self, kind: &str, earlier: &str, current: &str) -> bool {
+        kind == "reply" && self.storage().is_some_and(|s| s.is_earlier_silence_split(earlier, current))
     }
 
     /// A reply to a request gone stale: dropped, and its UI told why.
@@ -510,6 +565,9 @@ impl Bridge {
             .await;
             return Ok(());
         }
+        if self.st().dialog.conference.is_some() {
+            self.reset_dialog(None).await;
+        }
         self.set_manual_copilot_active(true);
         Ok(())
     }
@@ -522,7 +580,12 @@ impl Bridge {
             return Ok(());
         };
         let _guard = self.manual_lock.lock().await;
+        let manual = self.manual_copilot_active();
         self.set_manual_copilot_active(false);
+        if manual {
+            self.mark_stale(Some(""), true);
+            self.reset_dialog(None).await;
+        }
         if !self.relay_to_supervisors(&Value::Object(data.clone())).await {
             self.reply_copilot_status(
                 client,

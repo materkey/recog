@@ -85,6 +85,7 @@ pub mod chat_images;
 pub mod client;
 pub mod copilot;
 mod debug;
+mod dialog;
 pub mod hooks;
 pub mod introspect;
 pub mod json;

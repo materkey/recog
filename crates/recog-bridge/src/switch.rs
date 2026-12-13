@@ -38,6 +38,10 @@ impl StoreHandle {
         self.0.load_meta()
     }
 
+    pub(crate) fn is_earlier_silence_split(&self, earlier: &str, current: &str) -> bool {
+        self.0.is_earlier_silence_split(earlier, current)
+    }
+
     pub(crate) fn is_conference_source(&self, source: Option<&str>) -> bool {
         self.0.is_conference_source(source)
     }

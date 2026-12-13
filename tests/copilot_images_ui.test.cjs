@@ -301,3 +301,17 @@ test('another tab\'s question with images - echoed - shown with the count of its
 
     assert.match(p.bubbles().at(-1), /а это\? 2 изображения$/);
 });
+
+test('manual dialog expires - fresh agent takes 20 seconds - image question still receives its answer', async () => {
+    const p = livePage();
+    const q = await askWithImages(p);
+    p.socket.receive({ type: 'copilot_dialog_reset', dialog_id: 'new', request_id: q.request_id });
+    p.socket.receive({ type: 'copilot_status', status: 'waiting_for_agent', request_id: q.request_id, ready_timeout_ms: 30000 });
+    p.timers.advance(20000);
+    assert.equal(p.pending(), 1);
+    p.socket.receive({ ...q, type: 'copilot_chat_echo', dialog_id: 'echo' });
+    p.socket.receive({ type: 'copilot_reply', dialog_id: 'reply', request_id: q.request_id, text: 'готово' });
+    assert.equal(p.pending(), 0);
+    assert.equal(p.bubbles().length, 2);
+    assert.match(p.bubbles()[1], /готово/);
+});

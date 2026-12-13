@@ -125,6 +125,9 @@ pub async fn handle_inbound(raw: &[u8], link: &BridgeLink, server: Option<&McpSe
         return;
     }
     let msg_type = data.get("type").cloned().unwrap_or(Value::Null);
+    if reset_backlog(&msg_type, &data, link, server) {
+        return;
+    }
     let Some(msg_type) = msg_type.as_str().filter(|t| EVENT_TYPES.contains(t)) else { return };
     link.attachments.on_event(&mut data);
     if let Some(dropped) = link.events.push(data.clone()) {
@@ -144,6 +147,28 @@ pub async fn handle_inbound(raw: &[u8], link: &BridgeLink, server: Option<&McpSe
         }
         Err(error) => log::line(&format!("{} channel push failed for {repr}: {error}", log::PREFIX)),
     }
+}
+
+/// A dialog boundary is consumed here. A policy change still reaches the agent.
+fn reset_backlog(msg_type: &Value, data: &Map, link: &BridgeLink, server: Option<&McpServer>) -> bool {
+    if msg_type.as_str() == Some(protocol::COPILOT_DIALOG_RESET) {
+        link.events.clear();
+        let question = data.get("request_id").and_then(Value::as_str);
+        link.attachments.reset_dialog(question);
+        if let Some(server) = server {
+            server.expect_fresh_agent(question.and(data.get("generation")));
+        }
+        return true;
+    }
+    if msg_type.as_str() == Some(protocol::COPILOT_POLICY_UPDATED)
+        && data.get("copilot_enabled").is_some_and(|v| !v.truthy())
+    {
+        link.events.clear();
+        if let Some(server) = server {
+            server.expect_fresh_agent(None);
+        }
+    }
+    false
 }
 
 /// A frame that is no event, taken: a transcript snapshot answers the waiting

@@ -522,6 +522,7 @@ impl Bridge {
         let stranded = {
             let mut st = self.st();
             st.agent.claude_sessions = None;
+            st.dialog.waiting = None;
             let before = st.pending.len();
             st.pending.retain(|_, mid| mid.starts_with("stale:"));
             before - st.pending.len()

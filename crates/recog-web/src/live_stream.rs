@@ -239,6 +239,9 @@ async fn send_init(state: &Arc<AppState>, client: &Client) -> Result<(), String>
     if let Some(primer) = state.agent_state_primer() {
         client.send_text(&primer);
     }
+    if let Some(reset) = state.dialog_reset() {
+        client.send_text(&reset);
+    }
     if let Some(history) = state.dialog_history() {
         client.send_text(&history);
     }

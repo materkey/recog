@@ -31,7 +31,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::util::BoxFuture;
 
 /// Frame types relayed from the bridge.
-pub const FORWARD_TYPES: [&str; 8] = [
+pub const FORWARD_TYPES: [&str; 9] = [
+    protocol::COPILOT_DIALOG_RESET,
     protocol::TRANSCRIPT_REFINE,
     protocol::COPILOT_REPLY,
     protocol::COPILOT_CHAT_ECHO,
