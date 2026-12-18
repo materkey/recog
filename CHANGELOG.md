@@ -7,6 +7,15 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-18
+
+### Changed
+
+- The extension keeps Copilot messages with their meeting. Rejoining the same
+  call in the same tab restores its chat. Joining a different call starts a
+  fresh chat. Run `npm run build --prefix browser-extension` and reload the
+  conference page after the call.
+
 ## 2026-12-13
 
 ### Changed

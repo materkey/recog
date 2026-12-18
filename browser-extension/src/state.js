@@ -65,6 +65,10 @@ export const state = {
     panelOpen: false
   },
 
+  // Leaving changes currentMeetingId to a background recording. Keep the
+  // previous chat off screen until this tab's next join is confirmed.
+  copilotMeetingId: null,
+  previousCopilotChat: null,
   copilotMessages: [],
   copilotPending: new Map(),
   copilotProactiveMutedUntil: 0,

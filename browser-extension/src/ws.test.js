@@ -33,6 +33,7 @@ jest.unstable_mockModule('./ui.js', () => ({
   handleTranscriptRefine: jest.fn(),
   handleNewMeeting: jest.fn(),
   handleCopilotReply: jest.fn(),
+  suspendCopilotChat: jest.fn(),
   handleCopilotStatus: jest.fn(),
   appendCopilotSystemMessage: jest.fn(),
   handleCopilotBridgeDisconnect: jest.fn(),
@@ -122,11 +123,13 @@ describe('bridge frames', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     state.currentMeetingId = 'm1';
+    state.copilotMeetingId = 'm1';
     connectWebSocket();
   });
 
   afterEach(() => {
     state.currentMeetingId = null;
+    state.copilotMeetingId = null;
   });
 
   function receive(frame) {
@@ -151,16 +154,28 @@ describe('bridge frames', () => {
     for (const other of others) expect(ui[other]).not.toHaveBeenCalled();
   });
 
-  test('a meeting_started frame with a title - received - announces the meeting with its title', () => {
+  test('a meeting_started frame with a title - this tab joins - announces the meeting with its title', () => {
     receive({ type: 'meeting_started', meeting_id: 'm2', meeting_title: 'Planning' });
+    expect(ui.appendCopilotSystemMessage).not.toHaveBeenCalled();
+    receive({ type: 'transcript_history', meeting_id: 'm2', segments: [] });
 
     expect(ui.appendCopilotSystemMessage).toHaveBeenCalledWith('Встреча началась — Planning');
   });
 
-  test('a meeting_started frame without a title - received - announces the meeting alone', () => {
+  test('a meeting_started frame without a title - this tab joins and reconnects - announces the meeting once', () => {
     receive({ type: 'meeting_started', meeting_id: 'm2' });
+    receive({ type: 'transcript_history', meeting_id: 'm2', segments: [] });
+    receive({ type: 'transcript_history', meeting_id: 'm2', segments: [] });
 
+    expect(ui.appendCopilotSystemMessage).toHaveBeenCalledTimes(1);
     expect(ui.appendCopilotSystemMessage).toHaveBeenCalledWith('Встреча началась');
+  });
+
+  test('another tab starts a meeting - this tab reconnects to its own - no foreign announcement', () => {
+    receive({ type: 'meeting_started', meeting_id: 'other' });
+    receive({ type: 'transcript_history', meeting_id: 'm1', segments: [] });
+
+    expect(ui.appendCopilotSystemMessage).not.toHaveBeenCalled();
   });
 
   test('a meeting_ended frame of this tab\'s meeting - received - announces the end', () => {
@@ -182,7 +197,15 @@ describe('bridge frames', () => {
     receive(frame);
 
     expect(meeting.handleMeetingJoinRejected).toHaveBeenCalledWith(frame);
+    expect(ui.suspendCopilotChat).toHaveBeenCalled();
     expect(ui.appendCopilotSystemMessage).toHaveBeenCalledWith('refused');
+  });
+
+  test('outside a confirmed call - a broadcast hint arrives - no chat is populated', () => {
+    state.copilotMeetingId = null;
+    receive({ type: 'copilot_reply', kind: 'proactive', text: 'hint' });
+
+    expect(ui.handleCopilotReply).not.toHaveBeenCalled();
   });
 
   test('a repeated meeting_join_rejected frame - received - shows nothing', () => {

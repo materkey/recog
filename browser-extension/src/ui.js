@@ -1068,6 +1068,7 @@ export function createTranscriptContent() {
 
 const COPILOT_PROACTIVE_MUTE_MS = 10 * 60 * 1000;
 const COPILOT_TRANSCRIPT_WINDOW_SIZE = 20;
+const COPILOT_EMPTY = '<div class="ktalk-copilot-empty">Сообщений пока нет.</div>';
 
 function nowDisplay() {
   const d = new Date();
@@ -1133,7 +1134,7 @@ export function createCopilotContent() {
         </div>
       </div>
       <div class="ktalk-copilot-messages">
-        <div class="ktalk-copilot-empty">Сообщений пока нет.</div>
+        ${COPILOT_EMPTY}
       </div>
       <div class="ktalk-copilot-input-area">
         <div class="ktalk-copilot-attachments"></div>
@@ -1189,6 +1190,41 @@ function getCopilotInputEl() {
   return state.copilotContentElement?.querySelector('.ktalk-copilot-input') || null;
 }
 
+function showCopilotChat(meetingId, messages) {
+  state.copilotMeetingId = meetingId;
+  state.copilotMessages = messages;
+  state.copilotPending.clear();
+  state.copilotLastProactiveAt = 0;
+  setCopilotUnread(false);
+  state.copilotAttachments = [];
+  renderCopilotAttachments();
+  const input = getCopilotInputEl();
+  if (input) input.value = '';
+  const list = getCopilotMessagesEl();
+  if (list && document.body.contains(list)) {
+    list.innerHTML = toTrustedHtml(COPILOT_EMPTY);
+    for (const msg of messages) renderCopilotMessage(msg);
+  }
+}
+
+// A leave or refused join must hide the old chat even if KTalk rebuilds
+// the sidebar before the next join succeeds.
+export function suspendCopilotChat() {
+  if (!state.copilotMeetingId) return;
+  for (const { assistantId } of state.copilotPending.values()) {
+    failCopilotPlaceholder(assistantId, 'Встреча закончилась до получения ответа.');
+  }
+  state.previousCopilotChat = { meetingId: state.copilotMeetingId, messages: state.copilotMessages };
+  showCopilotChat(null, []);
+}
+
+function selectCopilotMeeting(meetingId) {
+  if (state.copilotMeetingId === meetingId) return;
+  const previous = state.previousCopilotChat;
+  state.previousCopilotChat = null;
+  showCopilotChat(meetingId, previous?.meetingId === meetingId ? previous.messages : []);
+}
+
 let copilotPasteListening = false;
 
 // On the window, in the capture phase: the conference page may handle a paste
@@ -1217,7 +1253,9 @@ function handleCopilotPaste(event) {
 }
 
 async function attachCopilotImages(files) {
-  const error = await addImages(state.copilotAttachments, files);
+  const attachments = state.copilotAttachments;
+  const error = await addImages(attachments, files);
+  if (attachments !== state.copilotAttachments) return;
   if (error) appendCopilotError(error);
   renderCopilotAttachments();
 }
@@ -1587,7 +1625,8 @@ function submitCopilotImages(input, text) {
 
 async function deliverCopilotImages(requestId, fields, images, assistantId) {
   const ws = state.wsConnection;
-  const isOpen = () => state.wsConnection === ws && ws.readyState === WebSocket.OPEN;
+  const isOpen = () => state.wsConnection === ws && ws.readyState === WebSocket.OPEN
+    && state.copilotPending.has(requestId) && state.currentMeetingId === fields.meetingId;
   let sent = false;
   try {
     sent = await sendImages(requestId, images, {
@@ -1615,8 +1654,10 @@ function findPendingAssistantId(requestId) {
 }
 
 export function handleCopilotReply(data) {
-  ensureCopilotContent();
   const requestId = data && data.request_id;
+  if (data?.meeting_id && data.meeting_id !== state.copilotMeetingId) return;
+  if (!data?.meeting_id && data?.kind === 'reply' && !state.copilotPending.has(requestId)) return;
+  ensureCopilotContent();
   const replyText = (data && (data.text || data.message || '')) || '';
   const kind = data && data.kind === 'proactive' ? 'proactive' : 'assistant';
   const time = nowDisplay();
@@ -1754,7 +1795,7 @@ function applyCopilotError(data, requestId) {
   if (pendingId) {
     failCopilotPlaceholder(pendingId, message);
     settleCopilotRequest(requestId);
-  } else {
+  } else if (!requestId) {
     appendCopilotError(message);
   }
 }
@@ -2036,6 +2077,7 @@ export function handleTranscriptHistory(data) {
   if (data && data.meeting_id) {
     state.currentMeetingId = data.meeting_id;
     state.transcriptMeetingId = data.meeting_id;
+    selectCopilotMeeting(data.meeting_id);
   }
 
   if (!data?.segments || data.segments.length === 0) {
@@ -2060,6 +2102,7 @@ export function handleTranscriptHistory(data) {
 export function handleNewMeeting(data) {
   console.log('[KTalk Transcript] New meeting:', data?.meeting_id);
 
+  suspendCopilotChat();
   state.currentMeetingId = data && data.meeting_id ? data.meeting_id : null;
   state.transcriptMeetingId = state.currentMeetingId;
   state.transcriptLines = [];

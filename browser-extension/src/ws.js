@@ -1,5 +1,5 @@
 import { state, constants } from './state.js';
-import { updateWsIndicatorPlatform, handleTranscript, handleTranscriptHistory, handleTranscriptRefine, handleNewMeeting, handleCopilotReply, handleCopilotStatus, appendCopilotSystemMessage, handleCopilotBridgeDisconnect } from './ui.js';
+import { updateWsIndicatorPlatform, handleTranscript, handleTranscriptHistory, handleTranscriptRefine, handleNewMeeting, handleCopilotReply, handleCopilotStatus, appendCopilotSystemMessage, handleCopilotBridgeDisconnect, suspendCopilotChat } from './ui.js';
 import { handleMeetingJoinRejected } from './meeting.js';
 import { getActiveSpeaker, sendParticipantsUpdate, sendFilteredSpeakerUpdate } from './speaker.js';
 import { sendWsMessage } from './ws_api.js';
@@ -20,6 +20,10 @@ import { handleSnapshotRequest, resetSnapshots } from './screen_snapshot.js';
 function isOurMeeting(data) {
   return Boolean(state.currentMeetingId) && data.meeting_id === state.currentMeetingId;
 }
+
+// meeting_started goes to every tab before the joining tab's transcript_history.
+// Wait for that confirmation so the announcement goes into the right chat.
+let pendingMeetingStart = null;
 
 /**
  * `transcript_history` answers this tab's accepted `meeting_join` (or its own
@@ -44,6 +48,12 @@ const FRAME_HANDLERS = new Map([
     'transcript_history',
     (data) => {
       handleTranscriptHistory(data);
+      const started = pendingMeetingStart;
+      pendingMeetingStart = null;
+      if (data.meeting_id && started?.meeting_id === data.meeting_id) {
+        const title = started.meeting_title ? ` — ${started.meeting_title}` : '';
+        appendCopilotSystemMessage(`Встреча началась${title}`);
+      }
       resendParticipantsAfterJoin();
     },
   ],
@@ -53,22 +63,20 @@ const FRAME_HANDLERS = new Map([
   // → createCopilotContent() mounts the copilot chat into the floating
   // panel on floating-panel platforms (matrix / vas3k) and the KTalk tab
   // otherwise, so copilot frames reach the right surface on every platform.
-  ['copilot_reply', handleCopilotReply],
+  ['copilot_reply', (data) => {
+    if (state.copilotMeetingId) handleCopilotReply(data);
+  }],
   ['copilot_status', handleCopilotStatus],
   [
     'meeting_started',
     (data) => {
-      // No isOurMeeting() guard here: the bridge emits this BEFORE the
-      // joiner's `transcript_history` (`enter_meeting` in
-      // crates/recog-bridge/src/meeting.rs), so
-      // `state.currentMeetingId` is still the previous meeting's id.
-      const title = (data && data.meeting_title) ? ` — ${data.meeting_title}` : '';
-      appendCopilotSystemMessage(`Встреча началась${title}`);
+      pendingMeetingStart = { meeting_id: data.meeting_id, meeting_title: data.meeting_title };
     },
   ],
   [
     'meeting_ended',
     (data) => {
+      pendingMeetingStart = null;
       if (isOurMeeting(data)) {
         appendCopilotSystemMessage('Встреча закончилась');
       }
@@ -77,7 +85,9 @@ const FRAME_HANDLERS = new Map([
   [
     'meeting_join_rejected',
     (data) => {
+      pendingMeetingStart = null;
       const notice = handleMeetingJoinRejected(data);
+      suspendCopilotChat();
       if (notice) appendCopilotSystemMessage(notice);
     },
   ],
@@ -146,6 +156,7 @@ export function connectWebSocket() {
 
     state.wsConnection.onclose = () => {
       console.log('[KTalk Transcript] WebSocket disconnected');
+      pendingMeetingStart = null;
       state.wsConnected = false;
       // A snapshot of this connection sends nothing over the next one.
       resetSnapshots();

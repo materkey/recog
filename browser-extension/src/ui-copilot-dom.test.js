@@ -36,6 +36,10 @@ function reset() {
     </div>
   `;
   state.copilotMessages = [];
+  state.copilotMeetingId = null;
+  state.previousCopilotChat = null;
+  state.copilotUnread = false;
+  state.copilotAttachments = [];
   state.copilotPending = new Map();
   state.copilotProactiveMutedUntil = 0;
   state.copilotChannelStatus = 'unknown';
@@ -46,6 +50,7 @@ function reset() {
   state.isCopilotActive = false;
   state.transcriptLines = [];
   state.currentMeetingId = null;
+  state.transcriptMeetingId = null;
   state.wsConnected = false;
   state.wsConnection = null;
   navigator.clipboard = realClipboard;
@@ -240,6 +245,76 @@ describe('Copilot input', () => {
   });
 });
 
+describe('Copilot across meetings', () => {
+  const join = (id) => ui.handleTranscriptHistory({ meeting_id: id, segments: [] });
+
+  beforeEach(() => {
+    reset();
+    connectWs();
+    join('first');
+  });
+
+  test('a call ends - another starts in the same tab - only the new chat survives a sidebar redraw', () => {
+    const content = ui.createCopilotContent();
+    const input = sendFromInput(content, 'old question');
+    input.value = 'old draft';
+    ui.handleCopilotReply({ kind: 'proactive', text: 'old hint', meeting_id: 'first' });
+    ui.appendCopilotSystemMessage('Встреча закончилась');
+    ui.handleNewMeeting({ meeting_id: 'background' });
+    expect(texts()).toEqual([]);
+
+    join('second');
+
+    expect(texts()).toEqual([]);
+    expect(content.querySelector('.ktalk-copilot-empty')).not.toBeNull();
+    expect(input.value).toBe('');
+    expect(state.copilotPending.size).toBe(0);
+    expect(state.copilotUnread).toBe(false);
+    ui.handleCopilotReply({ kind: 'proactive', text: 'new hint', meeting_id: 'second' });
+    content.remove();
+    ui.createCopilotContent();
+    expect(texts()).toEqual(['new hint']);
+  });
+
+  test('a call reconnects or reopens after leave - the same meeting is confirmed - chat stays', () => {
+    ui.handleCopilotReply({ text: 'answer', meeting_id: 'first' });
+    join('first');
+    expect(texts()).toEqual(['answer']);
+    ui.handleNewMeeting({ meeting_id: 'background' });
+    state.copilotContentElement.remove();
+    ui.createCopilotContent();
+    expect(texts()).toEqual([]);
+    join('first');
+
+    expect(texts()).toEqual(['answer']);
+  });
+
+  test('the sidebar is closed during a switch - Copilot opens in the next call - no old messages replay', () => {
+    ui.handleCopilotReply({ text: 'old answer', meeting_id: 'first' });
+    ui.removeKtalkUi();
+    ui.handleNewMeeting({ meeting_id: 'background' });
+    join('second');
+
+    ui.createCopilotContent();
+
+    expect(texts()).toEqual([]);
+    expect(state.previousCopilotChat).toBeNull();
+  });
+
+  test('a switch without a leave - old replies and a late error arrive - the new chat stays empty', () => {
+    sendFromInput(ui.createCopilotContent(), 'old question');
+    const [request_id] = state.copilotPending.keys();
+    join('second');
+
+    ui.handleCopilotReply({ meeting_id: 'first', text: 'old answer', request_id });
+    ui.handleCopilotReply({ meeting_id: null, kind: 'reply', text: 'untagged old answer', request_id });
+    ui.handleCopilotStatus({ status: 'error', message: 'old error', request_id });
+
+    expect(texts()).toEqual([]);
+    expect(state.copilotMessages).toEqual([]);
+  });
+});
+
 describe('Copilot placeholder updates', () => {
   let requestId;
 
@@ -411,6 +486,25 @@ describe('Copilot pasted images', () => {
   }
 
   const strip = (content) => content.querySelectorAll('.ktalk-copilot-attachment');
+
+  test('pasted images - meeting changes during send - neither the question nor the next draft crosses over', async () => {
+    const send = connectWs();
+    ui.handleTranscriptHistory({ meeting_id: 'first', segments: [] });
+    const content = ui.createCopilotContent();
+    const input = content.querySelector('.ktalk-copilot-input');
+    paste(input, [['file', 'image/png']]);
+    await settle();
+    sendFromInput(content, 'old question');
+    paste(input, [['file', 'image/png']]);
+
+    ui.handleTranscriptHistory({ meeting_id: 'second', segments: [] });
+    await settle();
+
+    expect(send.mock.calls.map(([raw]) => JSON.parse(raw).type)).toEqual(['copilot_chat_image_part']);
+    expect(state.copilotAttachments).toEqual([]);
+    expect(strip(content)).toHaveLength(0);
+    expect(texts()).toEqual([]);
+  });
 
   test('an image pasted into the input - pasted - attached to the next question and kept from the page', async () => {
     const content = ui.createCopilotContent();
