@@ -301,6 +301,18 @@ describe('Copilot across meetings', () => {
     expect(state.previousCopilotChat).toBeNull();
   });
 
+  test('a question is pending - the call ends and the same call is rejoined - its placeholder says it was cut off', () => {
+    sendFromInput(ui.createCopilotContent(), 'question');
+    const [request_id] = state.copilotPending.keys();
+    ui.handleNewMeeting({ meeting_id: 'background' });
+    join('first');
+
+    ui.handleCopilotStatus({ status: 'error', message: 'late error', request_id });
+
+    expect(texts()).toEqual(['question', 'Встреча закончилась до получения ответа.']);
+    expect(state.copilotPending.size).toBe(0);
+  });
+
   test('a question is pending in the call - its answer carries another meeting id - the answer replaces its placeholder', () => {
     sendFromInput(ui.createCopilotContent(), 'question');
     const [request_id] = state.copilotPending.keys();
@@ -549,6 +561,20 @@ describe('Copilot pasted images', () => {
     expect(state.copilotAttachments).toEqual([]);
     expect(strip(content)).toHaveLength(0);
     expect(texts()).toEqual([]);
+  });
+
+  test('a paste fails - the meeting changes before it is read - its error stays out of the new chat', async () => {
+    connectWs();
+    ui.handleTranscriptHistory({ meeting_id: 'first', segments: [] });
+    const content = ui.createCopilotContent();
+    globalThis.createImageBitmap.mockRejectedValueOnce(new Error('broken'));
+    paste(content.querySelector('.ktalk-copilot-input'), [['file', 'image/png']]);
+
+    ui.handleTranscriptHistory({ meeting_id: 'second', segments: [] });
+    await settle();
+
+    expect(texts()).toEqual([]);
+    expect(state.copilotMessages).toEqual([]);
   });
 
   test('an image pasted into the input - pasted - attached to the next question and kept from the page', async () => {
