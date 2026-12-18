@@ -1653,10 +1653,20 @@ function findPendingAssistantId(requestId) {
   return pending ? pending.assistantId : null;
 }
 
+// The answer to a question this tab is waiting for belongs in its chat whatever
+// meeting the bridge stamped on it: a tab before its join or after a refused one
+// can still ask. Anything else only in the call this tab's own join confirmed.
+function isCopilotReplyForThisChat(data) {
+  const requestId = data?.request_id;
+  if (requestId && state.copilotPending.has(requestId)) return true;
+  if (!state.copilotMeetingId) return false;
+  if (data?.meeting_id) return data.meeting_id === state.copilotMeetingId;
+  return data?.kind !== 'reply';
+}
+
 export function handleCopilotReply(data) {
+  if (!isCopilotReplyForThisChat(data)) return;
   const requestId = data && data.request_id;
-  if (data?.meeting_id && data.meeting_id !== state.copilotMeetingId) return;
-  if (!data?.meeting_id && data?.kind === 'reply' && !state.copilotPending.has(requestId)) return;
   ensureCopilotContent();
   const replyText = (data && (data.text || data.message || '')) || '';
   const kind = data && data.kind === 'proactive' ? 'proactive' : 'assistant';

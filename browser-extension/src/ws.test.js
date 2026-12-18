@@ -123,13 +123,11 @@ describe('bridge frames', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     state.currentMeetingId = 'm1';
-    state.copilotMeetingId = 'm1';
     connectWebSocket();
   });
 
   afterEach(() => {
     state.currentMeetingId = null;
-    state.copilotMeetingId = null;
   });
 
   function receive(frame) {
@@ -199,13 +197,6 @@ describe('bridge frames', () => {
     expect(meeting.handleMeetingJoinRejected).toHaveBeenCalledWith(frame);
     expect(ui.suspendCopilotChat).toHaveBeenCalled();
     expect(ui.appendCopilotSystemMessage).toHaveBeenCalledWith('refused');
-  });
-
-  test('outside a confirmed call - a broadcast hint arrives - no chat is populated', () => {
-    state.copilotMeetingId = null;
-    receive({ type: 'copilot_reply', kind: 'proactive', text: 'hint' });
-
-    expect(ui.handleCopilotReply).not.toHaveBeenCalled();
   });
 
   test('a repeated meeting_join_rejected frame - received - shows nothing', () => {

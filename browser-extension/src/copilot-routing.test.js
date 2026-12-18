@@ -55,6 +55,8 @@ function resetCopilotState() {
   state.vas3kActiveView = 'transcript';
   state.transcriptLines = [];
   state.currentMeetingId = null;
+  // A tab in the call its own join confirmed: replies of that call reach its chat.
+  state.copilotMeetingId = 'm1';
 }
 
 beforeEach(() => {

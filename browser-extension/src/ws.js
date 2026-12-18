@@ -63,9 +63,7 @@ const FRAME_HANDLERS = new Map([
   // → createCopilotContent() mounts the copilot chat into the floating
   // panel on floating-panel platforms (matrix / vas3k) and the KTalk tab
   // otherwise, so copilot frames reach the right surface on every platform.
-  ['copilot_reply', (data) => {
-    if (state.copilotMeetingId) handleCopilotReply(data);
-  }],
+  ['copilot_reply', handleCopilotReply],
   ['copilot_status', handleCopilotStatus],
   [
     'meeting_started',

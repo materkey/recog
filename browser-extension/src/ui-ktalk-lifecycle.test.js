@@ -482,6 +482,7 @@ test('chat drawn before its tabs - Copilot frames arrive, then the tabs - nothin
   row.innerHTML = '';
   state.copilotMessages = [];
   state.copilotLastProactiveAt = 0;
+  state.copilotMeetingId = 'm1';
   init();
 
   handleCopilotStatus({ status: 'agent_state', agent_state: 'online' });
@@ -501,6 +502,7 @@ test('chat drawn before its tabs - Copilot frames arrive, then the tabs - nothin
   state.copilotMessages = [];
   state.copilotUnread = false;
   state.copilotAgentState = 'offline';
+  state.copilotMeetingId = null;
 });
 
 test('members sidebar drawn before the chat sidebar - recovery - adds Recog to the chat only', async () => {

@@ -301,6 +301,16 @@ describe('Copilot across meetings', () => {
     expect(state.previousCopilotChat).toBeNull();
   });
 
+  test('a question is pending in the call - its answer carries another meeting id - the answer replaces its placeholder', () => {
+    sendFromInput(ui.createCopilotContent(), 'question');
+    const [request_id] = state.copilotPending.keys();
+
+    ui.handleCopilotReply({ kind: 'reply', meeting_id: 'other', text: 'answer', request_id });
+
+    expect(texts()).toEqual(['question', 'answer']);
+    expect(state.copilotPending.size).toBe(0);
+  });
+
   test('a switch without a leave - old replies and a late error arrive - the new chat stays empty', () => {
     sendFromInput(ui.createCopilotContent(), 'old question');
     const [request_id] = state.copilotPending.keys();
@@ -312,6 +322,41 @@ describe('Copilot across meetings', () => {
 
     expect(texts()).toEqual([]);
     expect(state.copilotMessages).toEqual([]);
+  });
+});
+
+describe('Copilot outside a confirmed call', () => {
+  beforeEach(() => {
+    reset();
+    connectWs();
+  });
+
+  test.each([
+    ['before a join, the manual agent answers', null],
+    ['after a refused join, the bridge stamps the joined tab\'s call', 'owner'],
+  ])('no confirmed call - this tab asks and %s - the answer replaces its placeholder', (_, meeting_id) => {
+    sendFromInput(ui.createCopilotContent(), 'question');
+    const [request_id] = state.copilotPending.keys();
+
+    ui.handleCopilotReply({ kind: 'reply', meeting_id, text: 'answer', request_id });
+
+    expect(texts()).toEqual(['question', 'answer']);
+    expect(state.copilotPending.size).toBe(0);
+  });
+
+  test.each([
+    ['an untagged hint', { kind: 'proactive', text: 'hint' }],
+    ['a hint of another call', { kind: 'proactive', meeting_id: 'owner', text: 'hint' }],
+    ['another tab\'s answer', { kind: 'reply', meeting_id: 'owner', text: 'answer', request_id: 'other-tab' }],
+    ['another tab\'s untagged answer', { kind: 'reply', meeting_id: null, text: 'answer', request_id: 'other-tab' }],
+  ])('no confirmed call - %s arrives - the chat stays empty', (_, frame) => {
+    const content = ui.createCopilotContent();
+
+    ui.handleCopilotReply(frame);
+
+    expect(texts()).toEqual([]);
+    expect(state.copilotMessages).toEqual([]);
+    expect(content.querySelector('.ktalk-copilot-empty')).not.toBeNull();
   });
 });
 

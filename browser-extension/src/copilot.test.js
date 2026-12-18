@@ -57,6 +57,8 @@ function resetCopilotState() {
   state.copilotContentElement = null;
   state.isCopilotActive = false;
   state.transcriptLines = [];
+  // A tab in the call its own join confirmed: replies of that call reach its chat.
+  state.copilotMeetingId = 'm1';
 }
 
 describe('Copilot DOM panel', () => {
