@@ -13,8 +13,10 @@ reasoning.
 
 - The extension keeps Copilot messages with their meeting. Rejoining the same
   call in the same tab restores its chat. Joining a different call starts a
-  fresh chat. Run `npm run build --prefix browser-extension` and reload the
-  conference page after the call.
+  fresh chat. After the call run `npm run build --prefix browser-extension`,
+  then Reload in `chrome://extensions`, and reload the conference page. For
+  [KTalk Desktop](docs/desktop-ktalk.md) run `bin/recog desktop enable --app …`
+  again and restart KTalk.
 
 ## 2026-12-13
 
