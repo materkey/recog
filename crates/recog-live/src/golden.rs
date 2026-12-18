@@ -1,6 +1,5 @@
-//! Golden sessions: one live process's inputs and ASR answers, recorded for replay, in
-//! place of `recog/golden.py` and in its format, so `recog/golden_replay.py` reads a
-//! Rust recording as it reads a Python one.
+//! Golden sessions: one live process's inputs and ASR answers for replay.
+//! Readers also accept the original inline Python and Rust format.
 //!
 //! Design: docs/plans/2026-11-07-golden-sessions-design.md. A session directory holds
 //!
@@ -8,9 +7,9 @@
 //!   (seconds since the recording started, monotonic, rounded to 6 decimals as Python's
 //!   `round`) and `wall` (`time.time()`), written as `json.dumps(event,
 //!   ensure_ascii=False)` writes it ([`recog_core::pyjson`]);
-//! - `audio.bin`: the samples of `capture` events (and nothing else), appended as they
-//!   come, each event naming its dtype (numpy's `dtype.str`: `<f4`, `<i2`, `<f8`), offset
-//!   and length in bytes.
+//! - `audio.bin`: capture samples (dtype, offset, nbytes) and nonzero participant
+//!   payloads (pcm_offset, pcm_nbytes). Exact silence uses pcm_zero and pcm_nbytes.
+//!   The frame keeps a null placeholder to preserve the order of fields.
 //!
 //! The recording holds personal audio and text: it stays under the data directory.
 //!
@@ -19,11 +18,12 @@
 //! Rust's wording.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read as _, Seek as _, SeekFrom, Write};
+use std::io::{self, BufRead as _, BufReader, Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use recog_core::pyjson::{self, Map, Value};
 use sha1::{Digest as _, Sha1};
 
@@ -186,11 +186,36 @@ fn os_error_text(error: &io::Error) -> String {
 type Writer = Box<dyn Write + Send>;
 type ClockFn = Box<dyn Fn() -> f64 + Send + Sync>;
 
+const RESERVE: u64 = 8 << 30;
+
+pub(crate) fn available(path: &Path) -> io::Result<u64> {
+    let stat = nix::sys::statvfs::statvfs(path)?;
+    #[allow(clippy::useless_conversion)] // fsblkcnt_t is u32 on macOS and u64 on Linux.
+    Ok(u64::from(stat.blocks_available()).saturating_mul(stat.fragment_size()))
+}
+
+fn check_space(bytes: u64, needed: u64) -> io::Result<()> {
+    if bytes < RESERVE.saturating_add(needed) {
+        return Err(io::Error::other("leaving 8 GiB free for live recording"));
+    }
+    Ok(())
+}
+
 struct Files {
     events: Option<Writer>,
     audio: Option<Writer>,
     /// `audio.bin`'s length so far: Python's `tell()` on its append-mode file.
     audio_offset: u64,
+}
+
+impl Files {
+    fn append_audio(&mut self, data: &[u8]) -> io::Result<()> {
+        let writer = self.audio.as_mut().ok_or_else(|| io::Error::other("audio.bin is closed"))?;
+        writer.write_all(data)?;
+        writer.flush()?;
+        self.audio_offset += data.len() as u64;
+        Ok(())
+    }
 }
 
 /// Appends events to a session directory; safe to call from any thread.
@@ -200,6 +225,7 @@ pub struct GoldenRecorder {
     wall: ClockFn,
     start: f64,
     files: Mutex<Files>,
+    space: fn(&Path) -> io::Result<u64>,
     logger: Logger,
 }
 
@@ -231,12 +257,14 @@ impl GoldenRecorder {
     /// Creating the directory or opening its files.
     pub fn with_clocks(directory: &Path, clock: ClockFn, wall: ClockFn, logger: Logger) -> io::Result<Self> {
         fs::create_dir_all(directory)?;
+        check_space(available(directory)?, 0)?;
         let start = clock();
         let events = OpenOptions::new().create(true).append(true).open(directory.join(EVENTS))?;
         let audio = OpenOptions::new().create(true).append(true).open(directory.join(AUDIO))?;
         let audio_offset = audio.metadata()?.len();
         Ok(Self {
             directory: directory.to_path_buf(),
+            space: available,
             clock,
             wall,
             start,
@@ -269,7 +297,7 @@ impl GoldenRecorder {
         event.insert("t", Value::Float(round6((self.clock)() - self.start)));
         event.insert("wall", Value::Float((self.wall)()));
         event.insert("kind", Value::Str(kind.to_owned()));
-        if let Err(error) = Self::write_locked(&mut files, event, fields, audio) {
+        if let Err(error) = self.write_locked(&mut files, event, fields, audio) {
             // A recording must never cost the live process a frame or a chunk.
             self.logger.line(&format!("[golden] golden recording stopped: {}", os_error_text(&error)));
             files.events = None;
@@ -278,25 +306,21 @@ impl GoldenRecorder {
     }
 
     fn write_locked(
+        &self,
         files: &mut Files,
         mut event: Map,
         fields: Vec<(&str, Value)>,
         audio: Option<Audio<'_>>,
     ) -> io::Result<()> {
-        if let Some(audio) = audio {
-            let data = audio.bytes();
-            event.insert("dtype", Value::Str(audio.dtype().to_owned()));
-            event.insert("offset", Value::Int(i128::from(files.audio_offset)));
-            event.insert("nbytes", Value::Int(data.len() as i128));
-            let writer = files.audio.as_mut().ok_or_else(|| io::Error::other("audio.bin is closed"))?;
-            writer.write_all(&data)?;
-            writer.flush()?;
-            files.audio_offset += data.len() as u64;
-        }
         for (key, value) in fields {
             event.insert(key, value);
         }
+        let data = pack_audio(&mut event, audio, files.audio_offset);
         let line = pyjson::dumps(&Value::Object(event), None) + "\n";
+        check_space((self.space)(&self.directory)?, (data.len() + line.len()) as u64)?;
+        if !data.is_empty() {
+            files.append_audio(&data)?;
+        }
         let writer = files.events.as_mut().ok_or_else(|| io::Error::other("events.jsonl is closed"))?;
         writer.write_all(line.as_bytes())?;
         writer.flush()
@@ -313,6 +337,19 @@ impl GoldenRecorder {
     /// A parsed bridge message as received.
     pub fn frame(&self, client: i64, data: &Value) {
         self.write("frame", vec![("client", Value::Int(i128::from(client))), ("data", data.clone())], None);
+    }
+
+    /// Record replay routing outside the frame. A null owner denotes a sibling tab.
+    pub(crate) fn pcm_frame(&self, client: u64, data: &Value, owner_meeting: Option<&str>) {
+        self.write(
+            "frame",
+            vec![
+                ("client", Value::Int(i128::from(client))),
+                ("data", data.clone()),
+                ("pcm_owner_meeting", Value::from(owner_meeting)),
+            ],
+            None,
+        );
     }
 
     /// A microphone or system-audio chunk as `get_chunk` gave it, with its capture time.
@@ -340,6 +377,47 @@ impl GoldenRecorder {
         files.events = None;
         files.audio = None;
     }
+}
+
+fn pack_audio(event: &mut Map, audio: Option<Audio<'_>>, offset: u64) -> Vec<u8> {
+    if let Some(audio) = audio {
+        let bytes = audio.bytes();
+        event.insert("dtype", Value::from(audio.dtype()));
+        event.insert("offset", Value::Int(i128::from(offset)));
+        event.insert("nbytes", Value::Int(bytes.len() as i128));
+        return bytes;
+    }
+    let Some(bytes) = take_pcm(event) else { return Vec::new() };
+    event.insert("pcm_nbytes", Value::Int(bytes.len() as i128));
+    if bytes.iter().all(|&b| b == 0) {
+        event.insert("pcm_zero", Value::Bool(true));
+        return Vec::new();
+    }
+    event.insert("pcm_offset", Value::Int(i128::from(offset)));
+    bytes
+}
+
+/// Compact only canonical Base64 so even rejected frames round-trip exactly.
+fn take_pcm(event: &mut Map) -> Option<Vec<u8>> {
+    let data = event.get_mut("data")?.as_object_mut()?;
+    if data.get("type")?.as_str()? != "pcm_chunk" {
+        return None;
+    }
+    let payload = data.get_mut("pcm_base64")?;
+    let bytes = canonical_pcm(payload.as_str()?)?;
+    *payload = Value::Null;
+    Some(bytes)
+}
+
+fn canonical_pcm(text: &str) -> Option<Vec<u8>> {
+    if text.len() > recog_core::image_parts::MAX_FRAME_BYTES {
+        return None;
+    }
+    let bytes = STANDARD.decode(text).ok()?;
+    if bytes.is_empty() || bytes.len() % 2 != 0 {
+        return None;
+    }
+    Some(bytes)
 }
 
 /// Deletes the sessions under `root` whose `events.jsonl` was last written more than
@@ -420,15 +498,74 @@ fn int_field(event: &Map, key: &str) -> io::Result<u64> {
 /// # Errors
 /// Reading the files, a line that is not JSON, or audio outside `audio.bin`.
 pub fn read_session(directory: &Path) -> io::Result<Vec<Event>> {
+    session_events(directory)?.collect()
+}
+
+/// Keep replay memory independent of the expanded per-participant audio.
+pub(crate) fn session_events(directory: &Path) -> io::Result<impl Iterator<Item = io::Result<Event>> + use<>> {
     let mut audio = File::open(directory.join(AUDIO))?;
-    let text = fs::read_to_string(directory.join(EVENTS))?;
-    let mut events = Vec::new();
-    for line in text.split_inclusive('\n') {
-        let fields = event_fields(line)?;
-        let samples = event_samples(&fields, &mut audio)?;
-        events.push(Event { fields, audio: samples });
+    let file = File::open(directory.join(EVENTS))?;
+    let size = file.metadata()?.len();
+    // Snapshot the end. A partial last line can be left by a full disk.
+    let mut reader = BufReader::new(file.take(size));
+    let mut line = Vec::new();
+    Ok(std::iter::from_fn(move || {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => None,
+            Ok(_) => decode_line(&line, &mut audio).transpose(),
+            Err(e) => Some(Err(e)),
+        }
+    }))
+}
+
+fn decode_line(line: &[u8], audio: &mut File) -> io::Result<Option<Event>> {
+    let parsed = std::str::from_utf8(line).map_err(invalid).and_then(event_fields);
+    if parsed.is_err() && !line.ends_with(b"\n") {
+        return Ok(None);
     }
-    Ok(events)
+    let mut fields = parsed?;
+    restore_pcm(&mut fields, audio)?;
+    let samples = event_samples(&fields, audio)?;
+    Ok(Some(Event { fields, audio: samples }))
+}
+
+fn invalid(message: impl ToString) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.to_string())
+}
+
+fn restore_pcm(fields: &mut Map, audio: &mut File) -> io::Result<()> {
+    if !fields.contains_key("pcm_nbytes") {
+        return Ok(());
+    }
+    let bytes = read_pcm(fields, audio)?;
+    fields.remove("pcm_nbytes");
+    let data = fields.get_mut("data").and_then(Value::as_object_mut).ok_or_else(|| invalid("missing PCM frame"))?;
+    data.insert("pcm_base64", Value::Str(STANDARD.encode(bytes)));
+    Ok(())
+}
+
+fn pcm_length(fields: &Map) -> io::Result<usize> {
+    let n = usize::try_from(int_field(fields, "pcm_nbytes")?).map_err(invalid)?;
+    if n == 0 || n % 2 != 0 || n > recog_core::image_parts::MAX_FRAME_BYTES {
+        return Err(invalid("invalid PCM size"));
+    }
+    Ok(n)
+}
+
+fn read_pcm(fields: &mut Map, audio: &mut File) -> io::Result<Vec<u8>> {
+    let n = pcm_length(fields)?;
+    let mut bytes = vec![0; n];
+    match (fields.remove("pcm_zero"), fields.contains_key("pcm_offset")) {
+        (None, true) => {
+            audio.seek(SeekFrom::Start(int_field(fields, "pcm_offset")?))?;
+            audio.read_exact(&mut bytes)?;
+            fields.remove("pcm_offset");
+        }
+        (Some(Value::Bool(true)), false) => {}
+        _ => return Err(invalid("invalid PCM reference")),
+    }
+    Ok(bytes)
 }
 
 /// One line of `events.jsonl` as its object.
@@ -448,6 +585,9 @@ fn event_samples(fields: &Map, audio: &mut File) -> io::Result<Option<AudioData>
     let offset = int_field(fields, "offset")?;
     let nbytes = usize::try_from(int_field(fields, "nbytes")?).unwrap_or(usize::MAX);
     let dtype = fields.get("dtype").and_then(Value::as_str).unwrap_or("");
+    if nbytes as u64 > audio.metadata()?.len().saturating_sub(offset) {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     audio.seek(SeekFrom::Start(offset))?;
     let mut bytes = vec![0; nbytes];
     audio.read_exact(&mut bytes)?;
@@ -457,6 +597,32 @@ fn event_samples(fields: &Map, audio: &mut File) -> io::Result<Option<AudioData>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_a_small_margin_when_a_chunk_would_cross_the_floor_then_neither_file_grows_and_recording_stays_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = GoldenRecorder::new(dir.path()).unwrap();
+        let (logger, lines) = Logger::capture(SystemClock::shared());
+        r.logger = logger;
+        r.space = |_| Ok(RESERVE + 512);
+        r.capture("mic", Audio::I16(&[1; 256]), 0.);
+        r.space = available;
+        r.client_connected(2);
+        assert_eq!(lines.lines().len(), 1);
+        assert!(lines.text().contains("8 GiB"));
+        for file in [EVENTS, AUDIO] {
+            assert_eq!(fs::metadata(dir.path().join(file)).unwrap().len(), 0);
+        }
+    }
+
+    #[test]
+    fn given_a_failed_space_probe_when_recording_a_frame_then_the_live_caller_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = GoldenRecorder::new(dir.path()).unwrap();
+        r.space = |_| Err(io::Error::other("probe failed"));
+        r.client_connected(1);
+        assert!(read_session(dir.path()).unwrap().is_empty());
+    }
 
     #[test]
     fn ties_at_the_sixth_decimal_round6_rounds_half_to_even_like_python() {

@@ -222,3 +222,67 @@ fn existing_session_reopened_offsets_continue_after_the_audio_already_there() {
     assert_eq!(events[0].audio, Some(AudioData::I16(vec![1, 2, 3])));
     assert_eq!(events[1].audio, Some(AudioData::F32(vec![0.5])));
 }
+
+#[test]
+fn given_inline_pcm_and_captures_when_compacted_then_only_nonzero_payloads_take_binary_space_and_all_frames_round_trip()
+{
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let dir = tempfile::tempdir().unwrap();
+    let r = recorder(dir.path());
+    let mut voice = vec![0; 115200];
+    voice[115199] = 1;
+    let zero = STANDARD.encode(vec![0; 115200]);
+    let frames = [zero.clone(), STANDARD.encode(&voice), zero, "!!!!".into(), "AA==".into(), "AB==".into(), "".into()]
+        .map(|payload| {
+            pyjson::loads(&format!(r#"{{"type":"pcm_chunk","pcm_base64":"{payload}","seq":9,"pcm_offset":7}}"#))
+                .unwrap()
+        });
+    r.capture("mic", Audio::I16(&[1, 2]), 1.);
+    for frame in &frames {
+        r.frame(1, frame);
+    }
+    r.capture("system", Audio::F32(&[0.5]), 2.);
+    r.close();
+    let bytes = std::fs::read(dir.path().join("audio.bin")).unwrap();
+    let events = std::fs::read(dir.path().join(EVENTS)).unwrap();
+    println!("{} event bytes, {} binary bytes", events.len(), bytes.len());
+    assert!(events.len() < 2048);
+    assert_eq!(bytes.len(), voice.len() + 8);
+    assert_eq!(&bytes[4..4 + voice.len()], voice.as_slice());
+    let all = read_session(dir.path()).unwrap();
+    for (i, frame) in frames.iter().enumerate() {
+        assert_eq!(all[i + 1].get("data"), Some(frame));
+    }
+    assert_eq!(all.last().unwrap().audio, Some(AudioData::F32(vec![0.5])));
+}
+
+#[test]
+fn given_legacy_inline_audio_when_the_last_event_is_torn_then_the_complete_prefix_is_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("audio.bin"), []).unwrap();
+    let line = r#"{"kind":"frame","data":{"type":"pcm_chunk","pcm_base64":"AAA="}}"#;
+    std::fs::write(dir.path().join(EVENTS), format!("{line}\n{{\"ki")).unwrap();
+    let all = read_session(dir.path()).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(Value::Object(all[0].fields.clone()), pyjson::loads(line).unwrap());
+}
+
+#[test]
+fn given_invalid_or_truncated_references_when_read_then_no_large_allocation_or_invented_silence() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("audio.bin"), []).unwrap();
+    for reference in [
+        r#""pcm_nbytes":2,"pcm_offset":0"#,
+        r#""pcm_nbytes":2"#,
+        r#""pcm_nbytes":3,"pcm_zero":true"#,
+        r#""pcm_nbytes":9999999999,"pcm_zero":true"#,
+        r#""pcm_nbytes":2,"pcm_offset":0,"pcm_zero":true"#,
+    ] {
+        std::fs::write(
+            dir.path().join(EVENTS),
+            format!(r#"{{"kind":"frame","data":{{"type":"pcm_chunk","pcm_base64":null}},{reference}}}"#),
+        )
+        .unwrap();
+        assert!(read_session(dir.path()).is_err());
+    }
+}

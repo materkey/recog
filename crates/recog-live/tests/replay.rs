@@ -272,3 +272,71 @@ fn missing_capture_window_when_replayed_then_live_misses_stay_separate_and_recor
     assert_eq!(asr.transcribe_with_timestamps(&REFINED, None).unwrap(), Transcription::default());
     assert_eq!(asr.misses(), ["transcribe_with_timestamps"]);
 }
+
+#[test]
+fn given_tagged_inline_and_compact_audio_when_replayed_then_only_the_joined_clients_speech_reaches_storage() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use recog_bridge::hooks::GoldenTap;
+    use recog_live::golden::{AsrOutput, GoldenRecorder};
+    use recog_live::live::session::GoldenBridgeTap;
+    let dir = tempfile::tempdir().unwrap();
+    let session = dir.path().join("session");
+    let clock = ManualClock::new(100.);
+    let ticks = clock.clone();
+    let recorder = Arc::new(
+        GoldenRecorder::with_clocks(
+            &session,
+            Box::new(move || recog_live::clock::Clock::monotonic(&ticks)),
+            Box::new(|| 100.),
+            Logger::capture(clock.shared()).0,
+        )
+        .unwrap(),
+    );
+    let tap = GoldenBridgeTap(recorder.clone());
+    tap.client_connected(1);
+    tap.frame(
+        1,
+        &pyjson::loads(r#"{"type":"meeting_join","url":"https://example.ktalk.ru/room","platform":"ktalk"}"#).unwrap(),
+    );
+    tap.client_connected(2);
+    tap.frame(
+        2,
+        &pyjson::loads(r#"{"type":"meeting_join","url":"https://example.ktalk.ru/other","platform":"ktalk"}"#).unwrap(),
+    );
+    let pcm = vec![1200i16; 48000];
+    let payload = STANDARD.encode(Audio::I16(&pcm).bytes());
+    let frame = |id: &str, pid: &str| {
+        pyjson::loads(&format!(r#"{{"type":"pcm_chunk","meeting_id":"{id}","pid":"{pid}","seq":1,"chunk_start_ms":101000,"chunk_end_ms":104000,"sample_rate":16000,"pcm_base64":"{payload}"}}"#)).unwrap()
+    };
+    clock.advance(1.4);
+    tap.frame(2, &frame("foreign", "sibling"));
+    tap.pcm_frame(1, &frame("stale", "stale"), Some("old"));
+    tap.pcm_frame(1, &frame("old", "current"), Some("old"));
+    tap.frame(1, &frame("old", "legacy"));
+    recorder.asr("transcribe_batch", &[Audio::I16(&pcm)], AsrOutput::Texts(&["test".into()]));
+    recorder.close();
+    let out = dir.path().join("out");
+    let summary = replay(
+        &session,
+        &out,
+        ReplaySettings {
+            config: InstallConfig::default(),
+            legacy_mic_name: "Me".into(),
+            profile: None,
+            tail_s: 1.,
+            clock: SystemClock::shared(),
+            zone: Arc::new(Utc),
+            log: Logger::capture(clock.shared()).0,
+            out: Arc::new(|_| {}),
+            policy: None,
+            speech: Arc::new(Loud),
+        },
+    )
+    .unwrap();
+    assert_eq!(summary.get("asr_misses"), Some(&Value::Int(0)));
+    let rows = rows(&out.join("data"));
+    let mut participants: Vec<_> =
+        rows.iter().filter(|r| str_of(r, "text") == "test").map(|r| str_of(r, "speaker_id")).collect();
+    participants.sort();
+    assert_eq!(participants, ["current", "legacy"]);
+}

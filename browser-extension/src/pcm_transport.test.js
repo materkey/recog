@@ -1022,3 +1022,29 @@ describe('diagnostics tick', () => {
     }
   });
 });
+
+test('full windows - bridge accepts silence - only exact zeros compact and sequence advances', async () => {
+  const { state } = await import('./state.js');
+  attachAlice();
+  await waitForPid('pid-a');
+  const pcm = new Int16Array(57600);
+  const emit = () => {
+    workletNodes[0].port.onmessage({ data: { type: 'pcm_chunk', int16Pcm: pcm, sampleCount: pcm.length } });
+  };
+  state.wsConnection = {};
+  try {
+    emit();
+    state.wsConnection.pcmSilence = true;
+    emit();
+    pcm[57599] = -1;
+    emit();
+    const calls = mockSendWsPcmChunk.mock.calls;
+    expect(calls[0][6]).toBe('A'.repeat(153600));
+    expect(calls[1][6]).toBe(57600);
+    expect(calls[1][5] - calls[1][4]).toBe(3600);
+    expect(calls[2][6]).toHaveLength(153600);
+    expect(calls[2][3]).toBe(2);
+  } finally {
+    state.wsConnection = null;
+  }
+});

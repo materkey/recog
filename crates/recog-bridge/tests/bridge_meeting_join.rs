@@ -137,6 +137,7 @@ async fn given_owner_tab_gone_when_another_tab_joins_then_it_becomes_owner() {
     assert_eq!(store.ops(), ["on_meeting_join", "on_meeting_join"]);
     assert_eq!(h.bridge.meeting_owner(), Some(next.id));
     assert_eq!(sink.of_type("transcript_history").len(), 1);
+    assert_eq!(field(&sink.of_type("transcript_history")[0], "pcm_silence_samples"), &Value::Bool(true));
 }
 
 #[tokio::test]

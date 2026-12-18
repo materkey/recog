@@ -185,9 +185,14 @@ export function connectWebSocket() {
       state.wsConnected = false;
     };
 
-    state.wsConnection.onmessage = (event) => {
+    const socket = state.wsConnection;
+    socket.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data);
+        // A reconnect can reach an older bridge. Negotiate on this socket only.
+        if (data.type === 'transcript_history') {
+          socket.pcmSilence = data.pcm_silence_samples === true;
+        }
         FRAME_HANDLERS.get(data.type)?.(data);
       } catch (e) {
         console.log('[KTalk Transcript] Parse error:', e);

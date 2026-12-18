@@ -64,7 +64,21 @@ struct PcmFields {
     start_ms: f64,
     end_ms: f64,
     sample_rate: i128,
-    pcm_base64: Value,
+    payload: PcmPayload,
+}
+
+enum PcmPayload {
+    Inline(Value),
+    Silent,
+}
+
+fn parse_payload(data: &Map) -> Result<PcmPayload, PcmRefusal> {
+    match data.get("pcm_silence_samples") {
+        None => Ok(PcmPayload::Inline(pcm_field(data, "pcm_base64")?.clone())),
+        // Only the worklet's 3.6 s window. Never allocate a client-supplied length.
+        Some(Value::Int(57600)) if !data.contains_key("pcm_base64") => Ok(PcmPayload::Silent),
+        _ => Err(PcmRefusal::Malformed("invalid or ambiguous silence payload".into())),
+    }
 }
 
 /// Why a `pcm_chunk` was not converted.
@@ -105,7 +119,7 @@ fn parse_pcm_fields(data: &Map) -> Result<PcmFields, PcmRefusal> {
         start_ms: pcm_float(data, "chunk_start_ms")?,
         end_ms: pcm_float(data, "chunk_end_ms")?,
         sample_rate: pcm_int(data, "sample_rate")?,
-        pcm_base64: pcm_field(data, "pcm_base64")?.clone(),
+        payload: parse_payload(data)?,
     })
 }
 
@@ -452,10 +466,17 @@ impl Bridge {
             ));
             return Ok(None);
         }
-        let Value::Str(text) = &fields.pcm_base64 else {
+        let PcmPayload::Inline(payload) = &fields.payload else {
+            return Ok(Some(vec![0; 57600 * 2]));
+        };
+        self.decode_inline(payload, pid, *seq)
+    }
+
+    fn decode_inline(&self, payload: &Value, pid: &str, seq: i128) -> Result<Option<Vec<u8>>, String> {
+        let Value::Str(text) = payload else {
             return Err(format!(
                 "argument should be a bytes-like object or ASCII string, not '{}'",
-                fields.pcm_base64.type_name()
+                payload.type_name()
             ));
         };
         let pcm = match b64decode_strict(text) {

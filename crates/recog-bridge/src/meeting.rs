@@ -412,6 +412,7 @@ impl Bridge {
         let meeting_id = storage.current_meeting_id();
         let frame = obj! {
             "type" => "transcript_history",
+            "pcm_silence_samples" => true,
             "meeting_id" => meeting_id.as_deref(),
             "segments" => Value::Array(segments),
         };

@@ -303,3 +303,17 @@ describe('bridge connection closing', () => {
     expect(state.wsConnected).toBe(false);
   });
 });
+
+test('compact silence supported - reconnect to an older bridge - capability belongs to the old socket', () => {
+  connectWebSocket();
+  const old = state.wsConnection;
+  const history = { type: 'transcript_history', segments: [], pcm_silence_samples: true };
+  old.onmessage({ data: JSON.stringify(history) });
+  expect(old.pcmSilence).toBe(true);
+  state.wsConnection = null;
+  connectWebSocket();
+  old.onmessage({ data: JSON.stringify(history) });
+  expect(state.wsConnection.pcmSilence).toBeFalsy();
+  state.wsConnection.onmessage({ data: JSON.stringify({ type: 'transcript_history', segments: [] }) });
+  expect(state.wsConnection.pcmSilence).toBe(false);
+});

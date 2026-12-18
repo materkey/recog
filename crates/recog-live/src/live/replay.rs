@@ -30,7 +30,7 @@ use recog_core::pyjson::{self, Map, Value};
 
 use crate::asr::{AsrError, Transcription, Word};
 use crate::clock::SharedClock;
-use crate::golden::{Audio, AudioData, Event, audio_key, read_session};
+use crate::golden::{Audio, AudioData, Event, audio_key, session_events};
 use crate::live::parts::{LiveAsr, LiveCapture, SpeechDetector};
 use crate::live::session::{self, SessionConfig};
 use crate::live::transcriber::{Live, LiveEnv, LiveOptions, Out};
@@ -281,14 +281,32 @@ type Sink = futures_util::stream::SplitSink<
 struct Connection {
     sink: Sink,
     reader: tokio::task::JoinHandle<()>,
+    replies: tokio::sync::mpsc::UnboundedReceiver<Option<String>>,
+    meeting: Option<String>,
+}
+
+fn join_reply(text: &str) -> Option<Option<String>> {
+    let data = pyjson::loads(text).ok()?;
+    match data.get("type")?.as_str()? {
+        "transcript_history" => Some(data.get("meeting_id")?.as_str().map(str::to_owned)),
+        "meeting_join_rejected" => Some(None),
+        _ => None,
+    }
 }
 
 async fn connect(url: &str) -> Result<Connection, tokio_tungstenite::tungstenite::Error> {
     let (stream, _) = tokio_tungstenite::connect_async(url).await?;
     let (sink, mut incoming) = stream.split();
-    // The bridge's broadcasts are read and dropped, so its sends never back up.
-    let reader = tokio::spawn(async move { while let Some(Ok(_)) = incoming.next().await {} });
-    Ok(Connection { sink, reader })
+    // Drain broadcasts, but keep the replies addressed to this socket.
+    let (tx, replies) = tokio::sync::mpsc::unbounded_channel();
+    let reader = tokio::spawn(async move {
+        while let Some(Ok(message)) = incoming.next().await {
+            if let Some(reply) = message.to_text().ok().and_then(join_reply) {
+                let _ = tx.send(reply);
+            }
+        }
+    });
+    Ok(Connection { sink, reader, replies, meeting: None })
 }
 
 async fn close(mut connection: Connection) {
@@ -313,9 +331,11 @@ async fn wait_for_bridge(url: &str, timeout: Duration) -> Result<(), String> {
     }
 }
 
+type Events = Box<dyn Iterator<Item = std::io::Result<Event>> + Send>;
+
 /// `_drive`: the recording into the running live process at its recorded times.
 async fn drive(
-    events: Vec<Event>,
+    events: Events,
     captures: HashMap<&'static str, Arc<ReplayCapture>>,
     port: u16,
     start: f64,
@@ -323,12 +343,15 @@ async fn drive(
     clock: SharedClock,
 ) -> Result<(), String> {
     let url = format!("ws://127.0.0.1:{port}");
-    let first_wall = number(&events[0], "wall");
-    let first_t = number(&events[0], "t");
+    let mut events = events;
+    let first = events.next().ok_or("session disappeared")?.map_err(|e| e.to_string())?;
+    let first_wall = number(&first, "wall");
+    let first_t = number(&first, "t");
     let shift = start - first_wall;
-    let mut clients: HashMap<i128, Connection> = HashMap::new();
+    let mut clients = Clients::default();
     wait_for_bridge(&url, Duration::from_secs(30)).await?;
-    for event in events {
+    for event in std::iter::once(Ok(first)).chain(events) {
+        let event = event.map_err(|e| e.to_string())?;
         let delay = start + number(&event, "t") - first_t - clock.wall();
         if delay > 0.0 {
             tokio::time::sleep(Duration::from_secs_f64(delay)).await;
@@ -336,7 +359,7 @@ async fn drive(
         play(&event, &mut clients, &captures, &url, shift).await?;
     }
     tokio::time::sleep(Duration::from_secs_f64(tail_s.max(0.0))).await;
-    for (_, connection) in clients.drain() {
+    for (_, connection) in clients.sockets.drain() {
         close(connection).await;
     }
     Ok(())
@@ -346,7 +369,7 @@ async fn drive(
 /// gets its chunk (its capture time moved by `shift`).
 async fn play(
     event: &Event,
-    clients: &mut HashMap<i128, Connection>,
+    clients: &mut Clients,
     captures: &HashMap<&'static str, Arc<ReplayCapture>>,
     url: &str,
     shift: f64,
@@ -354,26 +377,84 @@ async fn play(
     match event.get("kind").and_then(Value::as_str) {
         Some("connect") => {
             let connection = connect(url).await.map_err(|e| e.to_string())?;
-            clients.insert(client_of(event), connection);
+            clients.sockets.insert(client_of(event), connection);
         }
         Some("disconnect") => {
-            if let Some(connection) = clients.remove(&client_of(event)) {
+            if let Some(connection) = clients.sockets.remove(&client_of(event)) {
                 close(connection).await;
             }
         }
-        Some("frame") => send_frame(event, clients).await,
+        Some("frame") => send_frame(event, clients).await?,
         Some("capture") => feed_capture(event, captures, shift),
         _ => {}
     }
     Ok(())
 }
 
-async fn send_frame(event: &Event, clients: &mut HashMap<i128, Connection>) {
-    if let Some(connection) = clients.get_mut(&client_of(event)) {
-        let data = event.get("data").cloned().unwrap_or(Value::Null);
-        let text = pyjson::dumps(&data, None);
-        let _ = connection.sink.send(tokio_tungstenite::tungstenite::Message::text(text)).await;
+#[derive(Default)]
+struct Clients {
+    sockets: HashMap<i128, Connection>,
+    // Old recordings contain only inbound frames. Bind the first tag of
+    // an accepted join, retaining the association over reconnects.
+    legacy: HashMap<String, String>,
+}
+
+fn legacy_matches(legacy: &mut HashMap<String, String>, target: &str, tag: &str) -> bool {
+    if let Some(recorded) = legacy.get(target) {
+        return recorded == tag;
     }
+    if legacy.values().any(|old| old == tag) {
+        return false;
+    }
+    legacy.insert(target.to_owned(), tag.to_owned());
+    true
+}
+
+fn route_pcm(
+    data: &mut Value,
+    owner: Option<&Value>,
+    meeting: Option<&str>,
+    legacy: &mut HashMap<String, String>,
+) -> bool {
+    let Some(target) = meeting else { return false };
+    let Some(map) = data.as_object_mut() else { return false };
+    let tag = map.get("meeting_id").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let matches = match owner {
+        Some(Value::Str(id)) => tag.is_none_or(|tag| tag == id),
+        Some(_) => false,
+        None => tag.is_none_or(|tag| legacy_matches(legacy, target, tag)),
+    };
+    if matches {
+        map.insert("meeting_id", Value::from(target));
+    }
+    matches
+}
+
+async fn send_frame(event: &Event, clients: &mut Clients) -> Result<(), String> {
+    let Some(connection) = clients.sockets.get_mut(&client_of(event)) else { return Ok(()) };
+    let mut data = event.get("data").cloned().unwrap_or(Value::Null);
+    let kind = event.get("data").and_then(|d| d.get("type")).and_then(Value::as_str);
+    if kind == Some("pcm_chunk")
+        && !route_pcm(&mut data, event.get("pcm_owner_meeting"), connection.meeting.as_deref(), &mut clients.legacy)
+    {
+        return Ok(());
+    }
+    let text = pyjson::dumps(&data, None);
+    connection.sink.send(tokio_tungstenite::tungstenite::Message::text(text)).await.map_err(|e| e.to_string())?;
+    match kind {
+        Some("meeting_leave") => connection.meeting = None,
+        Some("meeting_join" | "request_transcript") => {
+            // Only the join's own history confirms it. A transcript request
+            // receives a history too, so consume that reply separately.
+            let reply =
+                tokio::time::timeout(Duration::from_secs(2), connection.replies.recv()).await.ok().flatten().flatten();
+            if kind == Some("meeting_join") {
+                connection.meeting = reply;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn feed_capture(event: &Event, captures: &HashMap<&'static str, Arc<ReplayCapture>>, shift: f64) {
@@ -383,6 +464,29 @@ fn feed_capture(event: &Event, captures: &HashMap<&'static str, Arc<ReplayCaptur
     }
 }
 
+fn index_session(session: &Path) -> Result<(ReplayAsr, usize, f64, Events), String> {
+    let problem = |e| format!("{}: {e}", session.display());
+    let mut answers = ReplayAsr::default();
+    let mut recorded_start_wall = 0.;
+    let mut event_count = 0usize;
+    // Index only answers. Rehydrate each frame again when it is due.
+    for event in session_events(session).map_err(problem)? {
+        let event = event.map_err(problem)?;
+        if event_count == 0 {
+            recorded_start_wall = number(&event, "wall");
+        }
+        if event.get("kind").and_then(Value::as_str) == Some("asr") {
+            answers.recorded_answer(&event);
+        }
+        event_count += 1;
+    }
+    if event_count == 0 {
+        return Err(format!("{} holds no events", session.display()));
+    }
+    let events = Box::new(session_events(session).map_err(problem)?.take(event_count));
+    Ok((answers, event_count, recorded_start_wall, events))
+}
+
 /// `replay(session, out, profile)`: the session into a live process whose data goes
 /// to `<out>/data`; returns the summary written to `<out>/replay.json`.
 ///
@@ -390,24 +494,19 @@ fn feed_capture(event: &Event, captures: &HashMap<&'static str, Arc<ReplayCaptur
 /// The session is unreadable or empty, the directories cannot be made, or the live
 /// process could not start.
 pub fn replay(session: &Path, out: &Path, settings: ReplaySettings) -> Result<Value, String> {
-    let events = read_session(session).map_err(|e| format!("{}: {e}", session.display()))?;
-    if events.is_empty() {
-        return Err(format!("{} holds no events", session.display()));
-    }
+    let (answers, event_count, recorded_start_wall, events) = index_session(session)?;
     let data_dir = prepare_data_dir(out, settings.profile.as_deref())?;
     let mic = Arc::new(ReplayCapture::default());
     let system = Arc::new(ReplayCapture::default());
-    let asr = Arc::new(ReplayAsr::from_events(&events));
+    let asr = Arc::new(answers);
     let port = free_port().map_err(|e| e.to_string())?;
     let live = replay_live(&settings.config, &data_dir, &settings, asr.clone(), &mic, &system)?;
     let session_config = replay_session_config(&settings.config, &data_dir, out, port, &settings);
     let start = settings.clock.wall();
-    let recorded_start_wall = number(&events[0], "wall");
-    let event_count = events.len();
     let captures: HashMap<&'static str, Arc<ReplayCapture>> = [("mic", mic), ("system", system)].into();
     let driver = spawn_driver(events, captures, port, start, &live, &settings)?;
     session::run(&live, session_config)?;
-    let _ = driver.join();
+    finish_driver(driver)?;
     let mut summary = Map::new();
     summary.insert("session", Value::from(session.display().to_string()));
     summary.insert("start_wall", Value::Float(start));
@@ -501,32 +600,34 @@ fn replay_session_config(
 /// The thread that drives the recording into the live process and ends its main loop
 /// once the recording and the tail are over.
 fn spawn_driver(
-    events: Vec<Event>,
+    events: Events,
     captures: HashMap<&'static str, Arc<ReplayCapture>>,
     port: u16,
     start: f64,
     live: &Arc<Live>,
     settings: &ReplaySettings,
-) -> Result<std::thread::JoinHandle<()>, String> {
+) -> Result<std::thread::JoinHandle<Result<(), String>>, String> {
     let driver_live = Arc::downgrade(live);
     let clock = settings.clock.clone();
-    let log = settings.log.clone();
     let tail = settings.tail_s;
     std::thread::Builder::new()
         .name("golden-replay".into())
         .spawn(move || {
-            if let Err(e) = run_driver(events, captures, port, start, tail, clock) {
-                log.line(&format!("[golden] replay driver failed: {e}"));
-            }
+            let result = run_driver(events, captures, port, start, tail, clock);
             if let Some(live) = driver_live.upgrade() {
                 live.set_running(false);
             }
+            result
         })
         .map_err(|e| e.to_string())
 }
 
+fn finish_driver(driver: std::thread::JoinHandle<Result<(), String>>) -> Result<(), String> {
+    driver.join().map_err(|_| "replay driver panicked")?
+}
+
 fn run_driver(
-    events: Vec<Event>,
+    events: Events,
     captures: HashMap<&'static str, Arc<ReplayCapture>>,
     port: u16,
     start: f64,
@@ -539,4 +640,36 @@ fn run_driver(
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_tagged_frames_when_replaying_across_joins_then_only_the_confirmed_owner_can_retag() {
+        let mut legacy = HashMap::new();
+        let mut route = |tag: &str, original: Option<Value>, target: Option<&str>| {
+            let mut frame = Value::Object(Map::new());
+            frame.as_object_mut().unwrap().insert("meeting_id", Value::from(tag));
+            let allowed = route_pcm(&mut frame, original.as_ref(), target, &mut legacy);
+            if allowed {
+                assert_eq!(frame.get("meeting_id").unwrap().as_str(), target);
+            }
+            allowed
+        };
+        assert!(!route("old", None, None));
+        assert!(route("old", None, Some("first")));
+        assert!(!route("foreign", None, Some("first")));
+        assert!(!route("old", None, Some("second")));
+        assert!(route("new", None, Some("second")));
+        assert!(route("old", None, Some("first")));
+        assert!(!route("old", Some(Value::Null), Some("first")));
+        assert!(!route("stale", Some(Value::from("old")), Some("first")));
+        assert!(route("old", Some(Value::from("old")), Some("first")));
+        assert!(route("", Some(Value::from("old")), Some("first")));
+        assert!(!route("old", Some(Value::from("old")), None));
+        assert_eq!(join_reply(r#"{"type":"meeting_join_rejected"}"#), Some(None));
+        assert_eq!(join_reply(r#"{"type":"meeting_started","meeting_id":"first"}"#), None);
+    }
 }

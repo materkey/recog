@@ -11,6 +11,30 @@ reasoning.
 
 ### Changed
 
+- `recog replay` can play participant frames tagged with the original meeting.
+  New sessions record the owning tab's meeting separately. Older sessions
+  use the first tag after a confirmed join. Run `cargo setup` between calls.
+
+- The extension sends the length of a completely silent participant window
+  once the bridge advertises support. Older peers continue using Base64.
+  Run `cargo setup` between calls to rebuild the programs and extension,
+  then Reload in `chrome://extensions` and refresh the conference tab.
+
+- New golden sessions store participant audio in `audio.bin`. Digital silence
+  takes only a length and a flag. Run `cargo setup` for the updated recorder
+  and streaming player. The player still reads old sessions without conversion.
+  Older players cannot reconstruct the new binary references.
+
+- Live continues recognizing speech when the meeting disk fills. The terminal
+  marks a gap immediately. When space returns the affected transcript gets
+  both markers with timestamps. Missing audio and rows cannot be reconstructed.
+  Run `cargo setup` between calls.
+
+- Optional golden recording stays off after an open or write error, a failed
+  space check or a write that would leave less than 8 GiB free. The live log
+  gives the reason. Run `cargo setup` between calls to update. A later service
+  restart with enough free space starts a new session.
+
 - The extension keeps Copilot messages with their meeting. Rejoining the same
   call in the same tab restores its chat. Joining a different call starts a
   fresh chat. After the call run `npm run build --prefix browser-extension`,

@@ -34,7 +34,7 @@ export function sendWsConnectionStatus(connected) {
   });
 }
 
-export function sendWsPcmChunk(pid, speakerName, isLocal, seq, startMs, endMs, pcmBase64) {
+export function sendWsPcmChunk(pid, speakerName, isLocal, seq, startMs, endMs, payload) {
   // Tag every chunk with the tab's current meeting_id so the bridge can
   // drop sibling-tab PCM when two KTalk tabs are open at once. Without
   // this, audio from an older tab keeps flowing into whichever meeting
@@ -49,7 +49,7 @@ export function sendWsPcmChunk(pid, speakerName, isLocal, seq, startMs, endMs, p
     chunk_start_ms: startMs,
     chunk_end_ms: endMs,
     sample_rate: 16000,
-    pcm_base64: pcmBase64,
+    ...(typeof payload === 'number' ? { pcm_silence_samples: payload } : { pcm_base64: payload }),
     meeting_id: meetingId,
   });
 }

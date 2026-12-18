@@ -126,6 +126,9 @@ impl GoldenTap for GoldenBridgeTap {
     fn frame(&self, client: u64, data: &Value) {
         self.0.frame(i64::try_from(client).unwrap_or(i64::MAX), data);
     }
+    fn pcm_frame(&self, client: u64, data: &Value, owner_meeting: Option<&str>) {
+        self.0.pcm_frame(client, data, owner_meeting);
+    }
     fn client_disconnected(&self, client: u64) {
         self.0.client_disconnected(i64::try_from(client).unwrap_or(i64::MAX));
     }
@@ -177,11 +180,21 @@ pub fn stats_map(stats: &IngestStats) -> Map {
 /// sessions removed first.
 ///
 /// # Errors
-/// The old sessions or the new directory could not be handled.
+/// Opening a debug session is optional. Failures are logged and return no recorder.
 pub fn start_golden_recording(live: &Live, enabled: bool) -> Result<Option<Arc<GoldenRecorder>>, String> {
     if !enabled {
         return Ok(None);
     }
+    match open_golden(live) {
+        Ok(recorder) => Ok(Some(Arc::new(recorder))),
+        Err(e) => {
+            live.env.log.line(&format!("[golden] golden recording disabled: {e}"));
+            Ok(None)
+        }
+    }
+}
+
+fn open_golden(live: &Live) -> Result<GoldenRecorder, String> {
     let root = live.env.data_dir.join("golden");
     let removed = remove_old_sessions(&root, GOLDEN_KEEP_DAYS, None).map_err(|e| e.to_string())?;
     for directory in removed {
@@ -192,9 +205,9 @@ pub fn start_golden_recording(live: &Live, enabled: bool) -> Result<Option<Arc<G
     let now = recog_core::time::from_timestamp(live.env.clock.wall());
     let wall = now.local_wall(&*live.env.zone);
     let directory = root.join(recog_core::time::format_wall(wall, "%Y-%m-%d_%H%M%S"));
-    live.env.log.line(&format!("[golden] Recording the session into {}", directory.display()));
     let recorder = GoldenRecorder::new(&directory).map_err(|e| e.to_string())?;
-    Ok(Some(Arc::new(recorder)))
+    live.env.log.line(&format!("[golden] Recording the session into {}", directory.display()));
+    Ok(recorder)
 }
 
 /// `_setup_meeting_storage`.
@@ -384,6 +397,7 @@ fn main_loop(live: &Live) -> Result<(), String> {
     live.start_audio_captures()?;
     let clock = live.env.clock.clone();
     let mut last_audio_cleanup = clock.monotonic();
+    let mut last_retry = last_audio_cleanup;
     while live.running() {
         clock.sleep(0.1);
         if !live.running() {
@@ -392,6 +406,10 @@ fn main_loop(live: &Live) -> Result<(), String> {
         if clock.monotonic() - last_audio_cleanup >= AUDIO_CLEANUP_INTERVAL_S {
             last_audio_cleanup = clock.monotonic();
             cleanup_old_audio(live);
+        }
+        if clock.monotonic() - last_retry >= 1.0 {
+            last_retry = clock.monotonic();
+            live.retry_disk_gaps();
         }
         poll_captures(live)?;
     }
@@ -444,6 +462,7 @@ pub fn teardown(live: &Live, bridge: Option<&Arc<Bridge>>) {
     if let Some(bridge) = bridge {
         bridge.stop();
     }
+    live.retry_disk_gaps();
     end_meeting(live);
     write_transcript_file(live);
 }

@@ -14,6 +14,7 @@ name = "recog"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22.1"
 tempfile = "3.20"
 recog-install = { path = "../recog-install" }
 # The replay's WebSocket clients split into a sender and a reader of the broadcasts.
@@ -28,7 +29,7 @@ tokio-tungstenite = "0.29"
 # str.isalnum() of the dedup: Unicode 15.0, Python 3.12's database.
 unicode-general-category = "0.6"
 # SIGTERM to a capture child before the kill, as Popen.terminate().
-nix = { version = "0.31.3", default-features = false, features = ["signal"] }
+nix = { version = "0.31.3", default-features = false, features = ["signal", "fs"] }
 # The model lock is reentrant, as Python's threading.RLock: the refine worker holds
 # it around a callback that may take it again inside the ASR.
 parking_lot = "0.12.5"
@@ -51,7 +52,6 @@ wavo = { git = "https://github.com/vladkens/wavo", rev = "66ac7900700651bcd84133
 cpal = "0.18.2"
 
 [dev-dependencies]
-base64 = "0.22.1"
 # float_roundtrip: Python's answers are compared as exact f64s, and the default parser
 # can be one ulp off.
 serde_json = { version = "1.0.141", features = ["float_roundtrip"] }

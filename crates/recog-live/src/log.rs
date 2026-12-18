@@ -87,7 +87,14 @@ impl Logger {
     pub fn stderr() -> Self {
         static LIMITER: OnceLock<Arc<RateLimiter>> = OnceLock::new();
         let limiter = LIMITER.get_or_init(|| Arc::new(RateLimiter::new(SystemClock::shared()))).clone();
-        Self { sink: Arc::new(|line| eprintln!("{line}")), limiter }
+        Self {
+            sink: Arc::new(|line| {
+                // Service stderr can be on the same full volume as the recording.
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr().lock(), "{line}");
+            }),
+            limiter,
+        }
     }
 
     /// A logger whose lines a test reads back, with its own limiter on `clock`.

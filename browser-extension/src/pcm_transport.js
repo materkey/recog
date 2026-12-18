@@ -4,15 +4,14 @@
 // each remote KTalk participant's audio track is routed through an
 // AudioWorkletNode (see src/audio-worklet/downsampler.js) that emits
 // 16 kHz Int16 PCM chunks every 3.0 s stride with 3.6 s payload. Chunks
-// are base64-encoded and shipped to the bridge (crates/recog-bridge) via
-// sendWsPcmChunk().
+// are sent as Base64 or an exact silence length to the bridge via sendWsPcmChunk().
 //
 // Local-mic participant is intentionally skipped (decision D9): the host
 // tab does not expose its own mic as a remote track and unifying paths
 // would add risk without benefit; the sounddevice path stays the source
 // of truth for the local mic.
 
-import { constants } from './state.js';
+import { constants, state } from './state.js';
 import { sendWsPcmChunk, sendWsPcmTransportStats } from './ws_api.js';
 import { isScreenShareTrack } from './utils.js';
 
@@ -418,13 +417,20 @@ function handleWorkletError(pid, data) {
   pcmDetachParticipant(pid);
 }
 
+function encodeChunk(int16) {
+  if (state.wsConnection?.pcmSilence && int16.length === 57600 && int16.every(
+    sample => sample === 0
+  )) return int16.length;
+  return int16ToBase64(int16);
+}
+
 function sendChunk(pid, entry, int16, sampleCount) {
   const nowMs = Date.now();
   const payloadMs = (sampleCount / 16000) * 1000;
   const chunkEndMs = nowMs;
   const chunkStartMs = nowMs - payloadMs;
 
-  const pcmBase64 = int16ToBase64(int16);
+  const payload = encodeChunk(int16);
   sendWsPcmChunk(
     pid,
     entry.speakerName,
@@ -432,7 +438,7 @@ function sendChunk(pid, entry, int16, sampleCount) {
     entry.seq++,
     chunkStartMs,
     chunkEndMs,
-    pcmBase64
+    payload
   );
   entry.lastChunkAtMs = nowMs;
 

@@ -229,7 +229,15 @@ impl Bridge {
     /// # Errors
     /// The policy cannot be read.
     pub fn new(config: BridgeConfig, policy_source: Arc<dyn PolicySource>) -> Result<Arc<Self>, String> {
-        Self::with_clock(config, policy_source, Arc::new(SystemClock), Arc::new(|line: &str| eprintln!("{line}")))
+        Self::with_clock(
+            config,
+            policy_source,
+            Arc::new(SystemClock),
+            Arc::new(|line: &str| {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr().lock(), "{line}");
+            }),
+        )
     }
 
     /// [`Bridge::new`] with a clock and a log sink.

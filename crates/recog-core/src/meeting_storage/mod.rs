@@ -79,6 +79,8 @@ pub enum StorageError {
     Attribute(String),
     /// `OSError`.
     Os(String),
+    /// The live process can keep capturing until the volume is writable again.
+    Full(String),
 }
 
 impl StorageError {
@@ -89,7 +91,8 @@ impl StorageError {
     }
 
     fn os(error: &io::Error, path: &Path) -> Self {
-        Self::Os(paths::os_error_message(error, path))
+        let message = paths::os_error_message(error, path);
+        if error.kind() == io::ErrorKind::StorageFull { Self::Full(message) } else { Self::Os(message) }
     }
 }
 
@@ -102,6 +105,7 @@ impl std::fmt::Display for StorageError {
             | Self::Key(m)
             | Self::Type(m)
             | Self::Attribute(m)
+            | Self::Full(m)
             | Self::Os(m) => f.write_str(m),
         }
     }
@@ -253,8 +257,12 @@ impl StorageOptions {
             meeting_suffix: Arc::new(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_owned()),
             title_generator: None,
             log: Arc::new(|stream, line| match stream {
-                Stream::Stdout => println!("{line}"),
-                Stream::Stderr => eprintln!("{line}"),
+                Stream::Stdout => {
+                    let _ = writeln!(io::stdout().lock(), "{line}");
+                }
+                Stream::Stderr => {
+                    let _ = writeln!(io::stderr().lock(), "{line}");
+                }
             }),
         }
     }
@@ -854,8 +862,7 @@ impl Shared {
 
     fn append_system_event(&self, inner: &mut Locked, event_type: &str, message: &str) -> Result<()> {
         let Some(meeting_path) = inner.current_meeting_path.clone() else { return Ok(()) };
-        inner.segment_counter += 1;
-        let segment_id = inner.segment_counter;
+        let segment_id = inner.segment_counter + 1;
         let now = self.now();
         let mut event = Map::new();
         event.insert("id", Value::from(segment_id));
@@ -870,6 +877,7 @@ impl Shared {
         event.insert("uncertain_reason", Value::from(""));
         event.insert("event_type", Value::from(event_type));
         append_line(&meeting_path.join("transcript.jsonl"), &pyjson::dumps(&Value::Object(event), None))?;
+        inner.segment_counter = segment_id;
         let meta_path = meeting_path.join("meta.json");
         let mut meta = read_json(&meta_path)?;
         set(item_mut(&mut meta, "stats")?, "segment_count", Value::from(segment_id))?;
@@ -891,7 +899,11 @@ impl Shared {
         row.insert("cont", Value::Bool(segment.is_continuation));
         row.insert("uncertain", Value::Bool(segment.uncertain));
         row.insert("uncertain_reason", Value::from(segment.uncertain_reason.as_str()));
-        row.insert("audio_offset_ms", Value::from(segment.audio_offset_ms));
+        // A missing chunk must not point into the next successful write.
+        row.insert(
+            "audio_offset_ms",
+            if segment.audio_offset_ms < 0 { Value::Null } else { Value::from(segment.audio_offset_ms) },
+        );
         row.insert("refined", Value::Bool(false));
         if segment.refinable {
             row.insert("refinable", Value::Bool(true));
@@ -929,10 +941,26 @@ fn parse_iso(value: &Value) -> Result<PyDateTime> {
     }
 }
 
-fn append_line(path: &Path, line: &str) -> Result<()> {
+// A retry must not duplicate markers if only the metadata write failed.
+fn append_gap_rows(inner: &Locked, transcript: &Path, lines: &str, meta_path: &Path, meta: &Value) -> Result<()> {
+    let (file, before) = append_line(transcript, lines)?;
+    if let Err(e) = inner.save_json(meta_path, meta) {
+        file.set_len(before).map_err(|e| StorageError::os(&e, transcript))?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn append_line(path: &Path, line: &str) -> Result<(fs::File, u64)> {
     let mut file =
         fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| StorageError::os(&e, path))?;
-    file.write_all(format!("{line}\n").as_bytes()).map_err(|e| StorageError::os(&e, path))
+    let before = file.metadata().map_err(|e| StorageError::os(&e, path))?.len();
+    // A short write followed by ENOSPC would swallow the next row too.
+    if let Err(e) = file.write_all(format!("{line}\n").as_bytes()) {
+        file.set_len(before).map_err(|e| StorageError::os(&e, path))?;
+        return Err(StorageError::os(&e, path));
+    }
+    Ok((file, before))
 }
 
 /// `_get_transcript_as_text(meeting_path)`.
@@ -1675,11 +1703,11 @@ impl MeetingStorage {
             shared.create_meeting(inner, "orphan", None)?;
         }
         let meeting_path = inner.current_meeting_path.clone().unwrap_or_default();
-        inner.segment_counter += 1;
-        let segment_id = inner.segment_counter;
+        let segment_id = inner.segment_counter + 1;
         let now = shared.now();
         let row = shared.segment_row(segment_id, segment, &now);
         append_line(&meeting_path.join("transcript.jsonl"), &pyjson::dumps(&row, None))?;
+        inner.segment_counter = segment_id;
 
         let meta_path = meeting_path.join("meta.json");
         let mut meta = read_json(&meta_path)?;
@@ -1687,6 +1715,33 @@ impl MeetingStorage {
         register_speaker(item_mut(&mut meta, "participants")?, segment, &Value::from(now.isoformat()))?;
         inner.save_json(&meta_path, &meta)?;
         Ok(segment_id)
+    }
+
+    /// Persist both ends of a disk outage together, even if the meeting
+    /// switched while the disk was full. Never recreate a deleted recording.
+    ///
+    /// # Errors
+    /// The meeting or its transcript cannot be read or written.
+    pub fn append_disk_gap(&self, path: &Path, lost: &NewSegment, recovered: &NewSegment) -> Result<()> {
+        let mut inner = self.shared.lock()?;
+        let meta_path = path.join("meta.json");
+        let mut meta = read_json(&meta_path)?;
+        let transcript = path.join("transcript.jsonl");
+        let current = inner.current_meeting_path.as_deref() == Some(path);
+        let first = if current { inner.segment_counter } else { count_lines(&transcript)? } + 1;
+        let now = self.shared.now();
+        let lines = [lost, recovered]
+            .into_iter()
+            .zip(first..)
+            .map(|(segment, id)| pyjson::dumps(&self.shared.segment_row(id, segment, &now), None))
+            .collect::<Vec<_>>()
+            .join("\n");
+        set(item_mut(&mut meta, "stats")?, "segment_count", Value::from(first + 1))?;
+        append_gap_rows(&inner, &transcript, &lines, &meta_path, &meta)?;
+        if current {
+            inner.segment_counter = first + 1;
+        }
+        Ok(())
     }
 
     /// `update_segments(updates, meeting_path)`: rewrite matching rows in place; an
@@ -2106,7 +2161,7 @@ impl MeetingStorage {
             }
             match self.forget_audio(locked, &meeting_dir, &stale, &mut deleted) {
                 Ok(()) => {}
-                Err(e @ (StorageError::Json(_) | StorageError::Os(_))) => {
+                Err(e @ (StorageError::Json(_) | StorageError::Full(_) | StorageError::Os(_))) => {
                     self.shared.print(&format!("Warning: Cleanup error for {}: {e}", dir_name(&meeting_dir)));
                 }
                 Err(e) => return Err(e),

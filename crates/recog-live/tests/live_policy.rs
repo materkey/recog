@@ -702,3 +702,12 @@ fn echo_cancel_on_or_off_creating_the_stage_needs_screencapture() {
     config.live.echo_cancel = true;
     assert!(create_echo_stage("pulse", &config).is_none());
 }
+
+#[test]
+fn given_an_unwritable_golden_root_when_starting_then_only_debug_recording_is_disabled() {
+    let r = rig(RigOptions::default());
+    std::fs::create_dir_all(r.data_dir()).unwrap();
+    std::fs::write(r.data_dir().join("golden"), "file").unwrap();
+    assert!(session::start_golden_recording(&r.live, true).unwrap().is_none());
+    assert!(r.stderr.text().contains("golden recording disabled"));
+}

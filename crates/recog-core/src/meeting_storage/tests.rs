@@ -647,3 +647,28 @@ mod lifecycle;
 mod listing;
 mod locking;
 mod records;
+
+#[test]
+fn given_a_disk_gap_when_the_meeting_switches_then_both_markers_stay_in_the_original_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _) = storage_at(dir.path());
+    s.start_session(&ktalk()).unwrap();
+    let path = s.current_meeting_path().unwrap();
+    s.append_segment(&said("A", "one")).unwrap();
+    let gap = NewSegment { audio_offset_ms: -1, ..said("__system__", "gap") };
+    s.append_disk_gap(&path, &gap, &gap).unwrap();
+    assert_eq!(s.append_segment(&said("A", "two")).unwrap(), 4);
+    assert_eq!(field(&rows(&s)[1], &["audio_offset_ms"]), &Value::Null);
+    s.split_on_silence_timeout().unwrap().unwrap();
+    s.append_disk_gap(&path, &gap, &gap).unwrap();
+    assert_eq!(count_lines(&path.join("transcript.jsonl")).unwrap(), 6);
+    assert!(rows(&s).is_empty());
+    assert_eq!(s.append_segment(&said("A", "three")).unwrap(), 1);
+}
+
+#[test]
+fn given_different_write_errors_when_stored_then_only_full_volume_is_classified_as_full() {
+    let path = Path::new("test");
+    assert!(matches!(StorageError::os(&io::Error::from_raw_os_error(28), path), StorageError::Full(_)));
+    assert!(matches!(StorageError::os(&io::Error::from_raw_os_error(13), path), StorageError::Os(_)));
+}

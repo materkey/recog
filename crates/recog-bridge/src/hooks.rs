@@ -219,6 +219,10 @@ pub trait IncrementGenerator: Send + Sync {
 pub trait GoldenTap: Send + Sync {
     fn client_connected(&self, client: u64);
     fn frame(&self, client: u64, data: &Value);
+    /// The original owner's storage id is independent of the untrusted frame tag.
+    fn pcm_frame(&self, client: u64, data: &Value, _owner_meeting: Option<&str>) {
+        self.frame(client, data);
+    }
     fn client_disconnected(&self, client: u64);
 }
 

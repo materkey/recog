@@ -1119,3 +1119,40 @@ async fn given_channel_already_present_when_new_client_connects_then_it_gets_cha
     fake.close();
     task.await.unwrap();
 }
+
+#[tokio::test]
+async fn given_compact_silence_when_dispatched_then_identical_to_the_inline_window_and_same_meeting_checks() {
+    let (h, storage, live) = pcm_harness("ktalk");
+    *storage.current_id.lock().unwrap() = Some("current".into());
+    let mut frame = pcm_frame();
+    frame.insert("pcm_base64", Value::from("A".repeat(153600)));
+    h.bridge.process_message(&frame, None).await.unwrap();
+    frame.remove("pcm_base64");
+    frame.insert("pcm_silence_samples", Value::Int(57600));
+    h.bridge.process_message(&frame, None).await.unwrap();
+    frame.insert("meeting_id", Value::from("other"));
+    h.bridge.process_message(&frame, None).await.unwrap();
+    let received = chunks(&live);
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0], received[1]);
+    assert!(h.logged("cross-meeting"));
+}
+
+#[tokio::test]
+async fn given_ambiguous_or_invalid_silence_when_received_then_never_dispatched() {
+    let (h, _, live) = pcm_harness("ktalk");
+    let mut frame = pcm_frame();
+    frame.insert("pcm_silence_samples", Value::Int(57600));
+    h.bridge.process_message(&frame, None).await.unwrap();
+    frame.remove("pcm_base64");
+    for bad in
+        [Value::Null, Value::Int(-1), Value::Int(0), Value::Int(57601), Value::Int(i128::MAX), Value::from("57600")]
+    {
+        frame.insert("pcm_silence_samples", bad);
+        h.bridge.process_message(&frame, None).await.unwrap();
+    }
+    frame.insert("pcm_silence_samples", Value::Int(57600));
+    frame.insert("sample_rate", Value::Int(48000));
+    h.bridge.process_message(&frame, None).await.unwrap();
+    assert!(chunks(&live).is_empty());
+}

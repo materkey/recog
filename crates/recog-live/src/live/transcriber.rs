@@ -10,6 +10,8 @@
 //! (`state` = `_state_lock`, `wav` = `_wav_lock`, `capture_lock` = `_capture_lock`),
 //! never held across a call into the bridge's lock-taking code from the bridge's side.
 
+mod disk;
+
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -187,6 +189,8 @@ struct Wav {
     /// (wall ms of the first sample of the last system write, WAV offset ms before it).
     system_anchor: Option<(f64, i64)>,
     system_source_epoch: u64,
+    // A delayed participant chunk must not extrapolate across missing audio.
+    system_valid_from_ms: Option<f64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -222,6 +226,7 @@ pub struct Live {
     captures_ready: AtomicBool,
     recording_allowed: AtomicBool,
     wav: Mutex<Wav>,
+    disk_gaps: Mutex<HashMap<PathBuf, f64>>,
     state: Mutex<State>,
     generation: AtomicI64,
     next_silence_check_at: Mutex<f64>,
@@ -276,6 +281,7 @@ impl Live {
             captures_ready: AtomicBool::new(false),
             recording_allowed: AtomicBool::new(recording_allowed),
             wav: Mutex::new(Wav::default()),
+            disk_gaps: Mutex::default(),
             state: Mutex::new(State::default()),
             generation: AtomicI64::new(0),
             next_silence_check_at: Mutex::new(0.0),
@@ -708,7 +714,7 @@ impl Live {
             })
             .collect();
         if !updates.is_empty() {
-            storage.update_segments(&updates, snapshot_path).map_err(storage_error)?;
+            self.live_write(storage.update_segments(&updates, snapshot_path), snapshot_path)?;
         }
         Ok(())
     }
@@ -762,16 +768,17 @@ impl Live {
     /// Finalizing or writing `meta.json` failed.
     pub fn close_audio_writers(&self) -> Result<(), String> {
         let mut wav = lock(&self.wav);
+        wav.system_valid_from_ms = None;
         let mut mic_path = None;
         let mut system_path = None;
         if let Some(mut writer) = wav.mic.take() {
-            writer.finalize().map_err(|e| e.to_string())?;
+            self.finish_track(&mut writer)?;
             let path = writer.path.display().to_string();
             self.print(&format!("Mic audio saved: {path}"));
             mic_path = Some(path);
         }
         if let Some(mut writer) = wav.system.take() {
-            writer.finalize().map_err(|e| e.to_string())?;
+            self.finish_track(&mut writer)?;
             let path = writer.path.display().to_string();
             self.print(&format!("System audio saved: {path}"));
             system_path = Some(path);
@@ -779,7 +786,10 @@ impl Live {
         wav.system_anchor = None;
         let old_meeting = mic_path.as_ref().or(system_path.as_ref()).and_then(|p| Path::new(p).parent());
         if let (Some(old), Some(storage)) = (old_meeting, self.storage()) {
-            storage.set_audio_paths(mic_path.as_deref(), system_path.as_deref(), Some(old)).map_err(storage_error)?;
+            self.live_write(
+                storage.set_audio_paths(mic_path.as_deref(), system_path.as_deref(), Some(old)),
+                Some(old),
+            )?;
         }
         Ok(())
     }
@@ -828,7 +838,11 @@ impl Live {
     ) -> Result<IncrementalWavWriter, String> {
         let path = meeting_path.join(format!("audio_{track}.wav"));
         let mut writer = IncrementalWavWriter::new(&path);
-        writer.open(continuation).map_err(|e| e.to_string())?;
+        if let Err(e) = writer.open(continuation) {
+            self.full_volume(e, Some(meeting_path))?;
+            writer.retry_open_on_write();
+            return Ok(writer);
+        }
         self.print(&format!("Recording {track} audio: {}", path.display()));
         Ok(writer)
     }
@@ -1010,7 +1024,7 @@ impl Live {
             }
         }
         if let Some(storage) = self.storage() {
-            storage.append_segment(&marker(&msg, "pcm_watchdog_transition")).map_err(storage_error)?;
+            self.store_row(&storage, &marker(&msg, "pcm_watchdog_transition"))?;
         }
         Ok(())
     }
@@ -1032,7 +1046,7 @@ impl Live {
             return Ok(());
         }
         if let Some(storage) = self.storage() {
-            storage.append_segment(&marker(msg, reason)).map_err(storage_error)?;
+            self.store_row(&storage, &marker(msg, reason))?;
         }
         Ok(())
     }
@@ -1121,7 +1135,7 @@ impl Live {
         let Some(storage) = self.storage() else { return Ok(()) };
         let last_text_time = lock(&self.state).source(is_mic).last_text_time;
         if current_time - last_text_time >= SILENCE_SPLIT_TIMEOUT {
-            if let Some(new_id) = storage.split_on_silence_timeout().map_err(storage_error)? {
+            if let Some(new_id) = self.live_write(storage.split_on_silence_timeout(), None)? {
                 self.on_meeting_change(&new_id, &storage.base_path().join(&new_id), true)?;
                 if let Some(chunk) = chunk {
                     self.write_split_chunk(is_mic, chunk)?;
@@ -1141,15 +1155,8 @@ impl Live {
     fn write_split_chunk(&self, is_mic: bool, chunk: &[f32]) -> Result<(), String> {
         let offset = {
             let mut wav = lock(&self.wav);
-            let writer = if is_mic { wav.mic.as_mut() } else { wav.system.as_mut() };
-            match writer {
-                Some(writer) => {
-                    let offset = writer.offset_ms();
-                    writer.write_chunk(chunk).map_err(|e| e.to_string())?;
-                    Some(offset)
-                }
-                None => None,
-            }
+            let result = write_track(if is_mic { &mut wav.mic } else { &mut wav.system }, chunk);
+            self.track_offset(&mut wav, is_mic, result)?
         };
         if let Some(offset) = offset {
             lock(&self.state).source(is_mic).audio_offset = offset;
@@ -1176,7 +1183,7 @@ impl Live {
         {
             self.append_capture_audio(stream, track, next, muted, &storage, row)
         } else {
-            Ok(append_capture_row(&storage, row, false)?.unwrap_or(0))
+            Ok(self.append_capture_row(&storage, row, false)?.unwrap_or(0))
         }
     }
 
@@ -1194,7 +1201,7 @@ impl Live {
             self.offer_capture_window(stream, track, true);
         }
         let fits = stream.row_fits(new);
-        let id = append_capture_row(storage, row, fits)?;
+        let id = self.append_capture_row(storage, row, fits)?;
         let heard = |samples| self.speech_of(next).heard_in(samples);
         stream.append(&next.chunk, muted, &heard, id, fits);
         self.offer_capture_window(stream, track, false);
@@ -1537,7 +1544,7 @@ impl Live {
     /// mute and VAD gates, ASR, dedup, the silence split and its handler.
     ///
     /// # Errors
-    /// A WAV or storage write failed (fatal in Python).
+    /// A WAV or storage write failed for a reason other than a full volume.
     pub fn process_chunk(&self, is_mic: bool) -> Result<(), String> {
         let Some(capture) = self.capture_of(is_mic) else { return Ok(()) };
         if !self.asr.available() || !self.is_recording_active() {
@@ -1650,7 +1657,12 @@ impl Live {
         if !self.is_current_recording(chunk_gen) {
             return Ok(false);
         }
-        let offset = if write { write_wav(&mut wav, is_mic, next)? } else { None };
+        let offset = if write {
+            let result = write_wav(&mut wav, is_mic, next);
+            self.track_offset(&mut wav, is_mic, result)?
+        } else {
+            None
+        };
         if let Some(offset) = offset {
             lock(&self.state).source(is_mic).audio_offset = offset;
         }
@@ -1774,10 +1786,7 @@ impl Live {
         }
         let Some(texts) = self.batch_texts(&batch)? else { return Ok(()) };
         let current_time = self.env.clock.wall();
-        let (anchor, wav_offset_now_ms) = {
-            let wav = lock(&self.wav);
-            (wav.system_anchor, wav.system.as_ref().map_or(0, IncrementalWavWriter::offset_ms))
-        };
+        let timeline = PcmTimeline::new(&lock(&self.wav), current_time);
         if texts.len() != batch.len() {
             self.env.log.line(&format!(
                 "[PerSpeaker] transcribe_batch returned {} text(s) for {} input(s) — dropping batch to avoid \
@@ -1787,7 +1796,6 @@ impl Live {
             ));
             return Ok(());
         }
-        let timeline = PcmTimeline { batch_now_ms: current_time * 1000.0, anchor, wav_offset_now_ms };
         for (item, raw_text) in batch.iter().zip(&texts) {
             self.emit_pcm_segment(item, raw_text, chunk_gen, current_time, &timeline, ingest.is_some())?;
         }
@@ -1853,28 +1861,34 @@ impl Live {
         self.push_line(line);
         let mut segment_id = 0;
         if let Some(storage) = self.storage() {
-            segment_id = storage
-                .append_segment(&NewSegment {
-                    speaker: speaker_label.clone(),
-                    speaker_id: item.pid.clone(),
-                    text: deduped.clone(),
-                    is_local: item.is_local,
-                    is_continuation,
-                    uncertain: false,
-                    uncertain_reason: String::new(),
-                    audio_offset_ms,
-                    captured_at: Some(item.chunk_end_ms / 1000.0),
-                    refinable: true,
-                })
-                .map_err(|e| AsrError::Failed(e.to_string()))?;
-            register_pcm_live_segment(
-                &mut st,
-                has_ingest,
-                &item.pid,
-                segment_id,
-                item.pid_audio_ms_start,
-                item.pid_audio_ms_end,
-            );
+            let saved = self
+                .store_row(
+                    &storage,
+                    &NewSegment {
+                        speaker: speaker_label.clone(),
+                        speaker_id: item.pid.clone(),
+                        text: deduped.clone(),
+                        is_local: item.is_local,
+                        is_continuation,
+                        uncertain: false,
+                        uncertain_reason: String::new(),
+                        audio_offset_ms,
+                        captured_at: Some(item.chunk_end_ms / 1000.0),
+                        refinable: true,
+                    },
+                )
+                .map_err(AsrError::Failed)?;
+            if let Some(id) = saved {
+                segment_id = id;
+                register_pcm_live_segment(
+                    &mut st,
+                    has_ingest,
+                    &item.pid,
+                    segment_id,
+                    item.pid_audio_ms_start,
+                    item.pid_audio_ms_end,
+                );
+            }
         }
         if let Some(conference) = self.conference() {
             conference.send_transcript(&TranscriptLine {
@@ -2095,13 +2109,26 @@ struct PcmTimeline {
     /// (wall ms of the last system write's first sample, its WAV offset ms).
     anchor: Option<(f64, i64)>,
     wav_offset_now_ms: i64,
+    valid_from_ms: Option<f64>,
 }
 
 impl PcmTimeline {
+    fn new(wav: &Wav, now: f64) -> Self {
+        Self {
+            batch_now_ms: now * 1000.,
+            anchor: wav.system_anchor,
+            wav_offset_now_ms: wav.system.as_ref().map_or(0, IncrementalWavWriter::offset_ms),
+            valid_from_ms: wav.system_valid_from_ms,
+        }
+    }
+
     /// The WAV offset of a chunk captured at `chunk_start_ms`: from the anchor while
     /// it is fresh, else back from the WAV's end by the chunk's age.
     #[allow(clippy::cast_possible_truncation)]
     fn audio_offset_ms(&self, chunk_start_ms: f64) -> i64 {
+        if self.valid_from_ms.is_some_and(|first| chunk_start_ms < first) {
+            return -1;
+        }
         match self.anchor {
             Some((wall, wav_ms)) if self.batch_now_ms - wall <= PCM_WAV_ANCHOR_MAX_AGE_MS => {
                 // int() truncates toward zero, as Python's does.
@@ -2155,18 +2182,6 @@ fn rebased_words(result: &RefineResult) -> Vec<(f64, String)> {
             (!text.is_empty()).then(|| (result.task.offset_base_ms + w.start as f64, text.to_owned()))
         })
         .collect()
-}
-
-fn append_capture_row(
-    storage: &MeetingStorage,
-    row: Option<NewSegment>,
-    refinable: bool,
-) -> Result<Option<i64>, String> {
-    row.map(|mut row| {
-        row.refinable = refinable;
-        storage.append_segment(&row).map_err(storage_error)
-    })
-    .transpose()
 }
 
 /// A capture window owns its complete rows. When the refined phrase contains words
@@ -2255,20 +2270,21 @@ fn pcm_primary(is_mic: bool, ingest: Option<&Arc<PerSpeakerIngest>>) -> bool {
 }
 
 /// The chunk into its source's WAV: the offset it starts at, None without a writer.
-fn write_wav(wav: &mut Wav, is_mic: bool, next: &NextChunk) -> Result<Option<i64>, String> {
-    if is_mic { write_mic_wav(wav, &next.chunk) } else { write_system_wav(wav, next) }
+fn write_wav(wav: &mut Wav, is_mic: bool, next: &NextChunk) -> std::io::Result<Option<i64>> {
+    if is_mic { write_track(&mut wav.mic, &next.chunk) } else { write_system_wav(wav, next) }
 }
 
-fn write_mic_wav(wav: &mut Wav, chunk: &[f32]) -> Result<Option<i64>, String> {
-    let Some(writer) = wav.mic.as_mut() else { return Ok(None) };
+fn write_track(track: &mut Option<IncrementalWavWriter>, chunk: &[f32]) -> std::io::Result<Option<i64>> {
+    let Some(writer) = track.as_mut() else { return Ok(None) };
+    writer.ensure_open()?;
     let offset = writer.offset_ms();
-    writer.write_chunk(chunk).map_err(|e| e.to_string())?;
+    writer.write_chunk(chunk)?;
     Ok(Some(offset))
 }
 
 /// A system chunk into its WAV: a discontinuity marked when the capture's source
 /// changed, the wall-clock anchor moved to its first written sample.
-fn write_system_wav(wav: &mut Wav, next: &NextChunk) -> Result<Option<i64>, String> {
+fn write_system_wav(wav: &mut Wav, next: &NextChunk) -> std::io::Result<Option<i64>> {
     if wav.system.is_none() {
         return Ok(None);
     }
@@ -2279,12 +2295,16 @@ fn write_system_wav(wav: &mut Wav, next: &NextChunk) -> Result<Option<i64>, Stri
         }
     }
     let Some(writer) = wav.system.as_mut() else { return Ok(None) };
+    writer.ensure_open()?;
     let before = writer.offset_ms();
-    let skipped = writer.write_chunk(&next.chunk).map_err(|e| e.to_string())?;
+    let skipped = writer.write_chunk(&next.chunk)?;
     if let Some(skipped) = skipped {
         #[allow(clippy::cast_precision_loss)]
         let first = (next.start_ts + skipped as f64 / f64::from(SAMPLE_RATE)) * 1000.0;
         wav.system_anchor = Some((first, before));
+        if wav.system_valid_from_ms == Some(f64::INFINITY) {
+            wav.system_valid_from_ms = Some(first);
+        }
     }
     Ok(Some(before))
 }

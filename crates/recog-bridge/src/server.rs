@@ -346,7 +346,7 @@ impl Bridge {
             if let (Some(tap), Some(n)) = (&golden, golden_client)
                 && !GOLDEN_SKIPPED.contains(&data.get("type").and_then(Value::as_str).unwrap_or(""))
             {
-                tap.frame(n, &data);
+                self.record_frame(&client, tap.as_ref(), n, &data);
             }
             self.handle_frame(&client, &data).await;
         }
@@ -354,6 +354,16 @@ impl Bridge {
             tap.client_disconnected(n);
         }
         self.disconnect(&client).await;
+    }
+
+    fn record_frame(&self, client: &Client, tap: &dyn crate::hooks::GoldenTap, n: u64, data: &Value) {
+        if data.get("type").and_then(Value::as_str) == Some("pcm_chunk") {
+            let owner = self.st().meeting_owner;
+            let meeting = if owner == Some(client.id) { self.current_meeting_id() } else { None };
+            tap.pcm_frame(n, data, meeting.as_deref());
+        } else {
+            tap.frame(n, data);
+        }
     }
 
     /// Why a handshake's Origin headers refuse the connection, if they do: more than

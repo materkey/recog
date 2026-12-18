@@ -33,6 +33,7 @@ pub struct IncrementalWavWriter {
     first_chunk: bool,
     max_data_bytes: u64,
     cap_warned: bool,
+    retry_open: bool,
 }
 
 impl IncrementalWavWriter {
@@ -62,6 +63,7 @@ impl IncrementalWavWriter {
             first_chunk: true,
             max_data_bytes,
             cap_warned: false,
+            retry_open: false,
         }
     }
 
@@ -88,6 +90,23 @@ impl IncrementalWavWriter {
             self.file = Some(file);
         }
         self.first_chunk = !continuation;
+        Ok(())
+    }
+
+    /// A rotation could not create the file during a disk outage.
+    pub fn retry_open_on_write(&mut self) {
+        self.retry_open = true;
+    }
+
+    /// Retry before sampling the offset, since the file may already hold audio.
+    ///
+    /// # Errors
+    /// The volume is still full or the file cannot be opened.
+    pub fn ensure_open(&mut self) -> io::Result<()> {
+        if self.retry_open {
+            self.open(false)?;
+            self.retry_open = false;
+        }
         Ok(())
     }
 
@@ -122,11 +141,29 @@ impl IncrementalWavWriter {
             return Ok(None);
         }
         let bytes: Vec<u8> = samples.iter().flat_map(|&x| to_int16(x).to_le_bytes()).collect();
-        let file = self.file.as_mut().unwrap_or_else(|| unreachable!("checked above"));
-        file.write_all(&bytes)?;
-        self.samples_written += samples.len() as u64;
-        self.patch_header_sizes()?;
+        let before = self.samples_written;
+        if let Err(e) = self.append_samples(&bytes) {
+            self.discard_partial_chunk(before)?;
+            return Err(e);
+        }
         Ok(Some(skipped))
+    }
+
+    fn append_samples(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let file = self.file.as_mut().unwrap_or_else(|| unreachable!("checked above"));
+        file.write_all(bytes)?;
+        self.samples_written += bytes.len() as u64 / 2;
+        self.patch_header_sizes()
+    }
+
+    fn discard_partial_chunk(&mut self, before: u64) -> io::Result<()> {
+        self.samples_written = before;
+        self.mark_discontinuity();
+        let file = self.file.as_mut().unwrap_or_else(|| unreachable!("open writer"));
+        let end = 44 + before * 2;
+        file.seek(SeekFrom::Start(end))?;
+        file.set_len(end)?;
+        self.patch_header_sizes()
     }
 
     /// `mark_discontinuity()`: the capture stream broke, so the next chunk's head is
@@ -142,12 +179,9 @@ impl IncrementalWavWriter {
     fn patch_header_sizes(&mut self) -> io::Result<()> {
         let data_size = self.data_size();
         let Some(file) = self.file.as_mut() else { return Ok(()) };
-        let pos = file.stream_position()?;
-        file.seek(SeekFrom::Start(4))?;
-        file.write_all(&(36u32.wrapping_add(data_size)).to_le_bytes())?;
-        file.seek(SeekFrom::Start(40))?;
-        file.write_all(&data_size.to_le_bytes())?;
-        file.seek(SeekFrom::Start(pos))?;
+        use std::os::unix::fs::FileExt as _;
+        file.write_all_at(&(36u32.wrapping_add(data_size)).to_le_bytes(), 4)?;
+        file.write_all_at(&data_size.to_le_bytes(), 40)?;
         Ok(())
     }
 
@@ -270,6 +304,23 @@ mod tests {
         // then
         assert_eq!(reopened.offset_ms(), 1000);
         assert_eq!(reopened.write_chunk(&[0.1; 10]).unwrap(), Some(5));
+    }
+
+    #[test]
+    fn given_a_partial_chunk_when_discarded_then_the_next_write_starts_whole_at_the_old_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.wav");
+        let mut writer = IncrementalWavWriter::new(&path);
+        writer.open(false).unwrap();
+        writer.write_chunk(&[0.5; 4]).unwrap();
+        writer.append_samples(&[1, 2, 3]).unwrap();
+        writer.file.as_mut().unwrap().seek(SeekFrom::Start(4)).unwrap();
+        writer.discard_partial_chunk(4).unwrap();
+        assert_eq!(writer.write_chunk(&[0.; 3]).unwrap(), Some(0));
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(bytes.len(), 44 + 14);
+        assert_eq!(&bytes[40..44], &14u32.to_le_bytes());
+        assert_eq!(&bytes[52..], &[0; 6]);
     }
 
     #[test]
