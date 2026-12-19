@@ -2,11 +2,9 @@
 //! generating one (forced, for a participant, skipped, failed) and the title of a
 //! meeting, with every refusal of their checks.
 
-mod support;
-
+use crate::support::{Answer, App, get, text, write};
 use axum::http::StatusCode;
 use recog_core::pyjson::{self, Value};
-use support::{Answer, App, get, text, write};
 
 const META: &str = r#"{"id": "m1", "title": "Обзор дизайна", "created_at": "2026-09-01T10:00:00+00:00", "ended_at": "2026-09-01T11:00:00+00:00", "participants": {"alice": {"name": "Алиса", "is_local": true}, "bob": {"name": "Bob"}}}"#;
 

@@ -7,17 +7,15 @@
 //! and the post-read signature check is the same code path, so those are covered by the
 //! cases below that change files between refreshes.
 
-mod support;
-
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::support::{self, App, get, obj, text, write};
 use recog_core::install_config::InstallConfig;
 use recog_core::pyjson::{self, Map, Value};
 use recog_web::meeting_catalog::{EventKind, MeetingCatalog, Timings};
-use support::{App, get, obj, text, write};
 
 fn meta_value(meeting_id: &str, updates: &str) -> Value {
     let mut meta = obj(&format!(

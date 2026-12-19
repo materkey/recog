@@ -1,16 +1,14 @@
 //! The cases of tests/test_frontend_live_watcher.py: rewrite detection, the seen-ID
 //! watermark, meeting switches, and the checks file events trigger.
 
-mod support;
-
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::support::{self, obj};
 use recog_core::meeting_storage::{MeetingStorage, StorageOptions};
 use recog_core::pyjson::Value;
 use recog_web::live_watcher::LiveWatcher;
 use recog_web::util::Client;
-use support::obj;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn write_jsonl(path: &Path, rows: &[&str]) {

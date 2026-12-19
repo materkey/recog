@@ -2,13 +2,11 @@
 //! tests/routes.rs: the recorded tracks and their paths in the metadata, the track
 //! override, the refusals of the index and the segment, and a failing ffmpeg.
 
-mod support;
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use crate::support::{App, text, write};
 use axum::http::StatusCode;
-use support::{App, text, write};
 
 /// An ffmpeg that records its argv and writes a tiny WAV to its last argument, or
 /// fails with `stderr` when given.

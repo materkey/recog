@@ -2,11 +2,9 @@
 //! `/api/debug` over the bridge's debug file, and the debug AI context
 //! (`/api/debug/ai-context`) chosen by meeting, title, IDs, start time or window.
 
-mod support;
-
+use crate::support::{App, get, text, write};
 use axum::http::StatusCode;
 use recog_core::pyjson::{self, Value};
-use support::{App, get, text, write};
 
 fn app() -> App {
     App::with(|config| config.ktalk_debug_file = config.data_dir.join("ktalk_debug.json"))

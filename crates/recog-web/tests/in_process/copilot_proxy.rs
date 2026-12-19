@@ -3,18 +3,16 @@
 //! shared dialog history, and the Origin gate. The lifespan wiring of the bridge
 //! subscriber is in bridge_link.rs.
 
-mod support;
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::support::{self, App, get, obj, text};
 use futures_util::{SinkExt as _, StreamExt as _};
 use recog_core::pyjson::Value;
 use recog_web::bridge_subscriber::RawSender;
 use recog_web::live_stream::handle_client_frame;
 use recog_web::server::COPILOT_DIALOG_LIMIT;
 use recog_web::util::{BoxFuture, Client};
-use support::{App, get, obj, text};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 

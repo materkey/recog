@@ -1,18 +1,16 @@
 //! The cases of tests/test_ai_settings_api.py: the AI settings routes over temporary
 //! data and the acknowledgement of the live Copilot policy.
 
-mod support;
-
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use crate::support::{self, App, fake_bridge, get, next, obj, recorder, text};
 use recog_ai::AiError;
 use recog_ai::install::LegacyEnv;
 use recog_ai::settings::{AiSettingsStore, Fallback};
 use recog_core::pyjson::{self, Map, Value};
 use recog_web::ai_settings::{AiSettingsCoordinator, AiStore};
 use recog_web::bridge_subscriber::RawSender;
-use support::{App, fake_bridge, get, next, obj, recorder, text};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn store(app: &App) -> AiSettingsStore {

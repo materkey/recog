@@ -2,11 +2,9 @@
 //! slash redirects, the static directory's refusals, and WebSocket upgrades to
 //! unknown paths, from refused origins or without a valid handshake.
 
-mod support;
-
+use crate::support::{App, text};
 use axum::http::StatusCode;
 use http_body_util::BodyExt as _;
-use support::{App, text};
 
 async fn body(response: axum::response::Response) -> Vec<u8> {
     response.into_body().collect().await.unwrap().to_bytes().to_vec()

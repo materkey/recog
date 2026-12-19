@@ -2,11 +2,9 @@
 //! transcripts, one meeting's metadata and transcript, and the deletion with its
 //! refusals.
 
-mod support;
-
+use crate::support::{App, get, text, write};
 use axum::http::StatusCode;
 use recog_core::pyjson::{self, Value};
-use support::{App, get, text, write};
 
 /// An ended meeting in the index, with a transcript; `rows` are `(speaker, text)`.
 fn ended(app: &App, id: &str, title: &str, created: &str, rows: &[(&str, &str)]) {

@@ -3,15 +3,13 @@
 //! 403 on every route, static file and WebSocket handshake, and the origins of
 //! `[web] extra_ws_origins` are names of this server with no other setting.
 
-mod support;
-
 use std::time::Duration;
 
+use crate::support::{self, App, obj, text};
 use axum::http::StatusCode;
 use futures_util::StreamExt as _;
 use http_body_util::BodyExt as _;
 use recog_web::host_check::REFUSAL;
-use support::{App, obj, text};
 use tokio_tungstenite::tungstenite::Error;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 

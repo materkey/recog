@@ -2,10 +2,8 @@
 //! about a recorded meeting answered by a fake provider, the saved dialog, its limits
 //! and failures.
 
-mod support;
-
+use crate::support::{self, Answer, App, get, text, write};
 use recog_core::pyjson::{self, Value};
-use support::{Answer, App, get, text, write};
 
 const ANSWER: &str = "Пётр за синюю кнопку [11:30:14].";
 

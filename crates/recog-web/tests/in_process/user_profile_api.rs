@@ -3,17 +3,15 @@
 //! acknowledgement protocol (pending until an acknowledgement of exactly the saved
 //! revision on the current bridge connection).
 
-mod support;
-
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use crate::support::{self, App, fake_bridge, get, next, obj, recorder, text};
 use recog_core::privacy::{CopilotPrivacy, PrivacyStore};
 use recog_core::pyjson::{Map, Value};
 use recog_core::user_profile::{Profile, ProfileError, UserProfileStore, resolve_identity};
 use recog_web::bridge_subscriber::RawSender;
 use recog_web::user_profile::{ProfileCoordinator, ProfileStore};
-use support::{App, fake_bridge, get, next, obj, recorder, text};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn app() -> App {

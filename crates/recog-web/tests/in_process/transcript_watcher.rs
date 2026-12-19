@@ -1,14 +1,12 @@
 //! The cases of tests/test_frontend_transcript_watcher.py: the per-meeting watcher's
 //! rewrite detection and the release of its state with the last client.
 
-mod support;
-
 use std::path::{Path, PathBuf};
 
+use crate::support::{self, obj};
 use recog_core::pyjson::Value;
 use recog_web::transcript_watcher::TranscriptWatcher;
 use recog_web::util::Client;
-use support::obj;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 fn transcript(dir: &Path, meeting: &str, rows: &[&str]) -> PathBuf {

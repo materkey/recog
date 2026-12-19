@@ -1,6 +1,6 @@
 //! Exercise the production listener with a stand-in for the native program.
 
-mod support;
+use crate::support;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;

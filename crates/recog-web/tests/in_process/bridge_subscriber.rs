@@ -6,15 +6,13 @@
 //! guarantees, a failed send returning false without touching the run loop and the
 //! hello going out before any upstream frame, are checked through the real socket.
 
-mod support;
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::support::obj;
 use futures_util::{SinkExt as _, StreamExt as _};
 use recog_web::bridge_subscriber::{BridgeHandler, BridgeSubscriber, RawSender};
 use recog_web::util::BoxFuture;
-use support::obj;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 

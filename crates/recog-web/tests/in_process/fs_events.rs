@@ -2,14 +2,12 @@
 //! new meeting to the catalog without waiting for its reconciliation, and the
 //! per-meeting watcher reads a transcript it is told changed, for its clients only.
 
-mod support;
-
 use std::time::{Duration, Instant};
 
+use crate::support::{App, text, write};
 use recog_core::pyjson::Value;
 use recog_web::transcript_watcher::TranscriptWatcher;
 use recog_web::util::Client;
-use support::{App, text, write};
 
 fn listed(body: &Value) -> Vec<String> {
     match body {

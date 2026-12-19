@@ -3,12 +3,10 @@
 //! ends the connection without a closing handshake, as Starlette's handler dies. A
 //! page of an origin outside the allowlist gets no socket.
 
-mod support;
-
 use std::time::{Duration, Instant};
 
+use crate::support::{App, get, obj, write};
 use futures_util::{SinkExt as _, StreamExt as _};
-use support::{App, get, obj, write};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::{Error, Message};
 

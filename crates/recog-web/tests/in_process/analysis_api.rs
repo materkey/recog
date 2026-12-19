@@ -2,11 +2,9 @@
 //! `analyze-multi` (every selected provider) and the Server-Sent Events of
 //! `analyze-stream`, with their refusals and the providers' failures.
 
-mod support;
-
+use crate::support::{Answer, App, get, obj, text, write};
 use axum::http::StatusCode;
 use recog_core::pyjson::{self, Value};
-use support::{Answer, App, get, obj, text, write};
 
 fn meeting() -> App {
     let app = App::new();

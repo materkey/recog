@@ -2,14 +2,12 @@
 //! settings are replayed to the bridge, and the web UI hears of each change of the
 //! link, up and down.
 
-mod support;
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::support::{App, obj, text};
 use futures_util::StreamExt as _;
 use recog_web::util::Client;
-use support::{App, obj, text};
 use tokio_tungstenite::tungstenite::Message;
 
 /// A bridge that takes one connection, records what it receives for a moment, then

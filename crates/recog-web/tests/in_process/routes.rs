@@ -3,16 +3,14 @@
 //! tests/test_desktop_integration.py (the read-only status) and
 //! tests/test_data_directory.py (the meetings directory under the data root).
 
-mod support;
-
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use crate::support::{App, text, write};
 use axum::http::StatusCode;
 use http_body_util::BodyExt as _;
 use recog_web::config::Config;
-use support::{App, text, write};
 
 /// An ffmpeg that records its argv and writes a tiny WAV to its last argument.
 fn fake_ffmpeg(dir: &Path) -> (PathBuf, PathBuf) {
