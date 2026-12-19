@@ -553,6 +553,9 @@ fn port_used_only_by_an_outgoing_connection_when_checked_then_available_for_a_li
     // connected socket refuses incoming connections and allows a reusable bind.
     let peer = ReservedPort::new().listen();
     let client = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    // connect alone can share a source port with a client of a different peer.
+    // Reserve ours exclusively before allowing the listener probe to reuse it.
+    client.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
     client.set_reuse_address(true).unwrap();
     client.connect(&peer.local_addr().unwrap().into()).unwrap();
     let mut host = Host::system();
