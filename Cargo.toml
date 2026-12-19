@@ -26,7 +26,13 @@ exclude = ["scripts/benchmarks/rust_asr/harness"]
 lto = "fat"
 codegen-units = 1
 
-# The parity tests replay minutes of audio: optimise them, keep overflow checks (a
-# plain `+` that C would wrap panics there instead of silently diverging).
-[profile.test]
+# The audio tests process minutes of samples. Keep those loops optimized
+# and keep the test profile's overflow checks for parity with the reference.
+[profile.test.package.speexdsp-aec]
 opt-level = 3
+
+[profile.test.package.silero-vad]
+opt-level = 3
+
+[profile.test.package.recog-live]
+opt-level = 1
