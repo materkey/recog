@@ -2,7 +2,7 @@
 //! speech-band noise in bursts, and what a microphone hears of it from the speakers.
 #![allow(dead_code)]
 
-use recog_live::echo::numpy::{Complex64, convolve_full, irfft, rfft, std};
+use recog_live::echo::numpy::{Complex64, irfft, rfft, std};
 use recog_live::echo::{EchoStage, SR};
 
 pub const ECHO_DELAY_S: f64 = 0.05;
@@ -60,14 +60,15 @@ pub fn speech_like(seconds: f64, seed: u64, level: f64) -> Vec<f32> {
 
 /// What the microphone hears: delayed, filtered, with room noise.
 pub fn echo_of(reference: &[f32]) -> Vec<f32> {
-    let mut room = vec![0.0; (0.06 * f64::from(SR)) as usize];
-    for (lag_ms, gain) in [(0, 0.4), (3, -0.25), (11, 0.12), (37, 0.05)] {
-        room[lag_ms * SRU / 1000] = gain;
-    }
     let delay = (ECHO_DELAY_S * f64::from(SR)) as usize;
-    let mut delayed = vec![0.0; delay];
-    delayed.extend(reference.iter().map(|&v| f64::from(v)));
-    let echo = convolve_full(&delayed, &room);
+    let mut echo = vec![0.0; reference.len()];
+    // Only four of the room's 960 taps are nonzero. Longest delay first keeps
+    // the original convolution's addition order (earliest input sample first).
+    for (lag_ms, gain) in [(37, 0.05), (11, 0.12), (3, -0.25), (0, 0.4)] {
+        for (out, &sample) in echo.iter_mut().skip(delay + lag_ms * SRU / 1000).zip(reference) {
+            *out += f64::from(sample) * gain;
+        }
+    }
     let noise = Normal::new(99).vec(0.0007, reference.len());
     (0..reference.len()).map(|i| (echo[i] + noise[i]) as f32).collect()
 }
