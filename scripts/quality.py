@@ -640,6 +640,8 @@ def report(output, data):
     ]
     if "error" in data:
         lines.append(f"Measurement failed: {data['error']}")
+    if data.get("compare_only"):
+        lines.extend(["Pytest runs in the separate check job with the built binary.", ""])
     for label in ("baseline", "head"):
         if label in data:
             metrics = data[label]["scb"]
@@ -719,6 +721,11 @@ def main(argv=None):
     )
     parser.add_argument("--output", default=".local/quality-work", type=Path)
     parser.add_argument(
+        "--compare-only",
+        action="store_true",
+        help="Run the full comparison when a separate check job runs pytest with its built binary",
+    )
+    parser.add_argument(
         "--style-only",
         action="store_true",
         help="Only check Ruff lint and formatting of changed lines",
@@ -750,8 +757,11 @@ def main(argv=None):
             sources = rust_sources(root)
             data[label] = {**structural(root, sources, rust, javascript), "scb": scb(sources)}
         named_as_in_head(data["baseline"], moved)
-        print(f"quality: running pytest; log in {output}", flush=True)
-        tests(head, output)
+        if args.compare_only:
+            data["compare_only"] = True
+        else:
+            print(f"quality: running pytest; log in {output}", flush=True)
+            tests(head, output)
         data["failures"] = style(baseline, head, moved)
         data["failures"] += crap_regressions(
             data["baseline"]["functions"], data["head"]["functions"]

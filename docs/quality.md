@@ -4,13 +4,18 @@ The gate compares the working tree (including new, nonignored files) with
 `git merge-base HEAD <target-ref>`. It measures both revisions with fresh coverage
 from the **same toolchain, Python interpreter and dependency environment**: the
 Rust workspace's tests under `cargo llvm-cov`, and the JavaScript suites under
-jest and c8. Then it runs the pytest suite once, on the head: there is no
+jest and c8. By default it then runs the pytest suite once, on the head: there is no
 production Python left to measure, so pytest (the shell scripts' and the tooling's
 tests) only passes or fails. Both revisions run in disposable source worktrees;
 ignored installation config and personal data are absent from both. The head
 snapshot includes tracked modifications, deletions and new nonignored files
 without changing the root index. It does not accept cached coverage or a committed
 numeric baseline.
+
+In CI a separate Linux job runs `quality.py --compare-only` alongside the Linux
+and macOS checks. It still measures both revisions from scratch. Each regular
+check runs pytest after building `recog`, so the replay and service tests find
+the executable. The workflow requires all three jobs and the extension build.
 
 Install the test/runtime dependencies first. Quality tools are separate from the
 runtime setup and require Python 3.12 or newer:
@@ -32,7 +37,7 @@ rustup component add llvm-tools-preview
 python3 scripts/quality.py --base origin/main --output .local/quality
 # The same gate as part of the regular checks:
 RECOG_QUALITY_BASE=origin/main ./scripts/check.sh
-# To run independent Rust tests in parallel as on Linux CI:
+# Optional locally. CI installs this on Linux and macOS:
 cargo install cargo-nextest --version 0.9.154 --locked
 RECOG_NEXTEST=1 RECOG_QUALITY_BASE=origin/main ./scripts/check.sh
 # Only the Ruff lint and format check of changed lines, in seconds:
@@ -77,11 +82,12 @@ one it reads, and whether the function counts as covered follows the order of th
 object files, which changes with the paths of a build.
 
 Both revisions build into one target directory, `CARGO_TARGET_DIR` (relative to
-the checkout) or else `target`, under its `llvm-cov-target/`: the dependencies are
-compiled once, and only the workspace's own crates again for each tree. On a
-32-core Linux machine with the dependencies already built, the whole gate took
-about 7.5 minutes, most of it the two instrumented builds and test runs; the first
-run also builds the dependencies with instrumentation.
+the checkout) or else `target`, under its `llvm-cov-target/`. The second build
+can reuse dependencies with matching compiler settings. Instrumented builds
+and regular tests use separate dependency caches on GitHub.
+
+When pytest-xdist is installed, the checks distribute Python tests over four
+workers. Nested runs on the quality tests' miniature repositories stay serial.
 
 ## Policy
 

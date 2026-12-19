@@ -12,11 +12,11 @@ revisions there.
 
 | Job | Labels | Runner |
 |---|---|---|
-| `check` on Linux, `extension` | `self-hosted`, `linux`, `recog` | a container of `deploy/ci/runner/` |
+| Linux checks, quality comparison, `extension` | `self-hosted`, `linux`, `recog` | a container of `deploy/ci/runner/` |
 | `check` on macOS | `self-hosted`, `macos`, `recog` | a Mac running the runner as its user |
 
-Each runner takes one job at a time; register more than one Linux container so the
-`extension` job does not wait for the Linux `check`.
+Each runner takes one job at a time. Three Linux containers let the checks,
+quality comparison and extension build run at the same time.
 
 ## Linux: the container
 
@@ -53,7 +53,8 @@ The job adds clippy, rustfmt and llvm-tools-preview to the user's stable toolcha
 takes Python 3.12 from Homebrew (`/opt/homebrew/bin/python3.12`, `brew install
 python@3.12`) into a venv of its own: setup-python's macOS builds install only under
 `/Users/runner/hostedtoolcache`, which exists on hosted runners alone.
-Both kinds of runner keep the workspace's build in `~/.cache/recog-ci/target` between
+Both kinds of runner keep the workspace's build in `~/.cache/recog-ci/target`
+(`~/.cache/recog-ci/coverage` for the comparison) between
 jobs (a few GB; delete it to start clean) and update their stable Rust at the start
 of a job. A sleeping Mac leaves the macOS job queued (GitHub keeps a queued job for a day). The
 quality gate runs on Linux only (docs/quality.md), so the Mac builds the workspace

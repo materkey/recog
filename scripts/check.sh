@@ -3,7 +3,8 @@
 # scripts/check.sh - the automatable part of the repo's verification.
 #
 # Runs on macOS and Linux against a plain checkout with the Python
-# dependencies installed; .github/workflows/ci.yml runs exactly this.
+# dependencies installed. Linux CI runs this script and the comparison on
+# separate runners. A local invocation can run both in sequence.
 # Deliberately out of scope: starting services, capturing audio, loading model
 # weights — all of that needs a host with real audio devices and is part of the
 # manual acceptance pass.
@@ -148,7 +149,7 @@ RENDER_RECOG="${CARGO_TARGET_DIR:-target}/debug/recog"
 echo "  rendered $(find "$RENDER_DIR" -type f | wc -l | tr -d ' ') $(uname -s) units"
 
 # RECOG_QUALITY_BASE runs the full quality gate (docs/quality.md), which
-# replaces plain pytest; CI sets it. Otherwise only the gate's fast Ruff check
+# replaces plain pytest. Otherwise only the gate's fast Ruff check
 # of changed lines runs, against the local origin/main as last fetched (a stale
 # ref only widens the compared range), and is skipped without that ref.
 if [ -n "${RECOG_QUALITY_BASE:-}" ]; then

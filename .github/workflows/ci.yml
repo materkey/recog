@@ -1,8 +1,8 @@
 # Public checks and all pull requests run on GitHub-hosted machines. Private
 # trusted builds can use the dedicated runners described in docs/ci-runners.md.
 #
-# recog itself is Rust (check.sh builds and tests the workspace); Python is only
-# the quality tools and the shell scripts' tests.
+# The Linux tests and the two-revision quality comparison can start together.
+# Both revisions are measured in the same job, with the same tools.
 #
 # No service is installed, no audio is captured and no model weights are
 # downloaded — that part of the verification needs real hardware.
@@ -38,6 +38,10 @@ jobs:
           - os: macos
             hosted: macos-latest
             trusted: '["self-hosted","macos","recog"]'
+          - os: linux
+            hosted: ubuntu-24.04
+            trusted: '["self-hosted","linux","recog"]'
+            quality: true
     runs-on: ${{ github.event.repository.private && github.event_name != 'pull_request' && fromJSON(matrix.trusted) || matrix.hosted }}
     env:
       # Debug information is most of a test build's size: with it, the tests'
@@ -74,11 +78,15 @@ jobs:
           rustup update stable --no-self-update
           rustup component add clippy rustfmt llvm-tools-preview
 
-      # The quality gate runs on Linux only (see "Select quality baseline").
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154
+
+      # The Linux pytest suite also exercises coverage on miniature repositories.
       - uses: taiki-e/install-action@v2
         if: runner.os == 'Linux'
         with:
-          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.154
+          tool: cargo-llvm-cov@0.9.1
 
       # A runner keeps its files between jobs, but checkout cleans the workspace,
       # so the build lives outside it. (No rust-cache there: on a runner that keeps
@@ -86,7 +94,7 @@ jobs:
       - name: Keep the Rust build between jobs
         if: runner.environment == 'self-hosted'
         shell: bash
-        run: echo "CARGO_TARGET_DIR=$HOME/.cache/recog-ci/target" >> "$GITHUB_ENV"
+        run: echo "CARGO_TARGET_DIR=$HOME/.cache/recog-ci/${{ matrix.quality && 'coverage' || 'target' }}" >> "$GITHUB_ENV"
 
       # A hosted machine starts empty: the dependencies come built from the cache
       # of the last run on main. After the update of stable, since the cache's key
@@ -95,6 +103,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
         with:
+          # The instrumented build has different compiler flags and artifacts.
+          key: ${{ matrix.quality && 'coverage' || 'tests' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The quality tools and pytest, and PyYAML for the workflow's own tests.
@@ -122,6 +132,7 @@ jobs:
       # gitleaks has no pip distribution: the pinned release, checked against
       # the sha256 published in its checksums file.
       - name: Install gitleaks
+        if: ${{ !matrix.quality }}
         shell: bash
         env:
           GITLEAKS_VERSION: 8.30.1
@@ -140,16 +151,20 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/gitleaks" gitleaks
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
 
-      # The quality gate (two coverage runs of every test) runs on Linux only: it
-      # took the macOS job from about 10 to 30 minutes and a second, instrumented
-      # build of the workspace, and the macOS runner is a laptop with little disk.
-      # The macOS job still builds, lints and tests everything, including the
-      # macOS-only code, through check.sh without RECOG_QUALITY_BASE.
+      # Run pytest here, where the just-built debug/recog is available for
+      # the service and replay tests. The comparison runs on another machine.
+      - name: Run checks
+        if: ${{ !matrix.quality }}
+        shell: bash
+        env:
+          RECOG_NEXTEST: "1"
+        run: ./scripts/check.sh
+
       # A push to main is compared with the last commit whose CI passed, so a
       # failed run stays failed until its regression is fixed; a run started by
       # hand may name the baseline (the script says why).
       - name: Select quality baseline
-        if: runner.os == 'Linux'
+        if: matrix.quality
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           QUALITY_BASE_OVERRIDE: ${{ inputs.quality_base }}
@@ -158,14 +173,15 @@ jobs:
         shell: bash
         run: python scripts/quality_baseline.py
 
-      - name: Run checks
+      - name: Measure quality
+        if: matrix.quality
         shell: bash
         env:
-          RECOG_NEXTEST: ${{ runner.os == 'Linux' && '1' || '0' }}
-        run: ./scripts/check.sh
+          RECOG_NEXTEST: "1"
+        run: python scripts/quality.py --base "$RECOG_QUALITY_BASE" --output .local/quality --compare-only
 
       - name: Summarize quality delta
-        if: always()
+        if: always() && matrix.quality
         shell: bash
         run: |
           for report in .local/quality/run-*/report.md; do
@@ -174,7 +190,7 @@ jobs:
           done
 
       - name: Publish quality reports
-        if: always() && runner.os == 'Linux'
+        if: always() && matrix.quality
         uses: actions/upload-artifact@v4
         with:
           name: quality-reports-${{ runner.os }}

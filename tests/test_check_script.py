@@ -522,6 +522,7 @@ def test_ci_when_on_a_hosted_machine_then_the_rust_build_comes_from_the_cache_ma
     cache = next(s for s in steps if str(s.get("uses", "")).startswith("Swatinem/rust-cache@"))
     assert cache["if"] == "runner.environment == 'github-hosted'"
     assert cache["with"]["save-if"] == "${{ github.ref == 'refs/heads/main' }}"
+    assert cache["with"]["key"] == "${{ matrix.quality && 'coverage' || 'tests' }}"
     # Its key carries rustc's version, so the cache comes after the update of stable.
     components = next(s for s in steps if s.get("name") == "Install Rust components")
     assert steps.index(components) < steps.index(cache)
@@ -536,10 +537,11 @@ def test_ci_when_gate_measures_rust_then_a_pinned_cargo_llvm_cov_and_llvm_tools_
         for step in _steps(workflow)
         if str(step.get("uses", "")).startswith("taiki-e/install-action")
     ]
-    assert len(installs) == 1
-    assert re.fullmatch(r"cargo-llvm-cov@\d+\.\d+\.\d+,cargo-nextest@\d+\.\d+\.\d+", installs[0])
-    check = next(step for step in _steps(workflow) if step.get("name") == "Run checks")
-    assert check["env"]["RECOG_NEXTEST"] == "${{ runner.os == 'Linux' && '1' || '0' }}"
+    for tool in ("cargo-llvm-cov", "cargo-nextest"):
+        assert any(re.fullmatch(rf"{tool}@\d+\.\d+\.\d+", value) for value in installs)
+    for name in ("Run checks", "Measure quality"):
+        check = next(step for step in _steps(workflow) if step.get("name") == name)
+        assert check["env"]["RECOG_NEXTEST"] == "1"
 
 
 def test_push_to_main_when_selecting_the_baseline_then_the_script_reads_accepted_runs(workflow):
@@ -627,13 +629,18 @@ def test_no_quality_base_when_origin_main_is_absent_then_plain_pytest_runs(repo,
     assert any("-m pytest" in call for call in result.calls)
 
 
-def test_ci_quality_steps_when_matrix_has_two_hosts_then_only_linux_runs_the_gate(workflow):
-    steps = _steps(workflow)
-    for name in ("Select quality baseline", "Publish quality reports"):
-        step = next(s for s in steps if s.get("name") == name)
-        assert "runner.os == 'Linux'" in str(step.get("if", "")), name
-    coverage_tool = next(s for s in steps if "taiki-e/install-action" in str(s.get("uses", "")))
-    assert "runner.os == 'Linux'" in str(coverage_tool.get("if", ""))
-    for name in ("Run checks", "Summarize quality delta"):
-        step = next(s for s in steps if s.get("name") == name)
-        assert "runner.os" not in str(step.get("if", "")), name
+def test_ci_when_comparing_coverage_then_linux_and_mac_still_test_the_built_program(workflow):
+    matrix = workflow["jobs"]["check"]["strategy"]["matrix"]["include"]
+    assert sorted((row["os"], row.get("quality", False)) for row in matrix) == [
+        ("linux", False),
+        ("linux", True),
+        ("macos", False),
+    ]
+    steps = {s.get("name"): s for s in _steps(workflow)}
+    assert steps["Run checks"]["if"] == "${{ !matrix.quality }}"
+    assert steps["Select quality baseline"]["if"] == "matrix.quality"
+    assert steps["Measure quality"]["if"] == "matrix.quality"
+    assert '--base "$RECOG_QUALITY_BASE"' in steps["Measure quality"]["run"]
+    assert "--compare-only" in steps["Measure quality"]["run"]
+    for name in ("Summarize quality delta", "Publish quality reports"):
+        assert steps[name]["if"] == "always() && matrix.quality"

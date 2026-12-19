@@ -521,12 +521,20 @@ def test_real_baseline_when_head_adds_a_function_of_the_same_structure_then_gate
 
 
 @needs_rust_tools
-def test_real_baseline_when_head_equals_it_then_gate_passes(repository, tmp_path, monkeypatch):
+@pytest.mark.parametrize("compare_only", [False, True])
+def test_real_baseline_when_head_equals_it_then_gate_passes(
+    repository, tmp_path, monkeypatch, compare_only
+):
     monkeypatch.setattr(quality, "ROOT", repository)
     monkeypatch.setattr(quality, "versions", lambda: {})
     output = tmp_path / "reports"
-    assert quality.main(["--base", "HEAD", "--output", str(output)]) == 0
-    result = json.loads(next(output.glob("run-*/report.json")).read_text())
+    flags = ["--compare-only"] if compare_only else []
+    assert quality.main(["--base", "HEAD", "--output", str(output), *flags]) == 0
+    report = next(output.glob("run-*/report.json"))
+    result = json.loads(report.read_text())
+    assert report.with_name("head-tests.log").exists() == (not compare_only)
+    assert result.get("compare_only", False) == compare_only
+    assert result["baseline"]["functions"] == result["head"]["functions"]
     assert result["status"] == "pass", result
     assert result["head"]["scb"]["files_scanned"] == 1
 
