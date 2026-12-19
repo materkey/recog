@@ -78,7 +78,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         if: runner.os == 'Linux'
         with:
-          tool: cargo-llvm-cov@0.9.1
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.154
 
       # A runner keeps its files between jobs, but checkout cleans the workspace,
       # so the build lives outside it. (No rust-cache there: on a runner that keeps
@@ -102,7 +102,7 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r deploy/python/requirements-quality.txt pyyaml
+          pip install -r deploy/python/requirements-quality.txt pyyaml pytest-xdist==3.8.0
 
       # ESLint, c8 and the extension's jest for the JavaScript part of the
       # quality gate (docs/quality.md).
@@ -160,6 +160,8 @@ jobs:
 
       - name: Run checks
         shell: bash
+        env:
+          RECOG_NEXTEST: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: ./scripts/check.sh
 
       - name: Summarize quality delta

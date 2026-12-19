@@ -26,6 +26,7 @@ WORKFLOW = REPO_ROOT / ".github/workflows/ci.yml"
 PYTHON_STUB = r"""#!/bin/sh
 printf '%s\n' "python $*" >> "$STUB_LOG"
 case "$*" in
+  "-c import xdist") exit "${STUB_XDIST_RC:-1}" ;;
   *compileall*)    exit "${STUB_COMPILEALL_RC:-0}" ;;
   *scripts/quality.py*) exit "${STUB_QUALITY_RC:-0}" ;;
   *pytest*)        exit "${STUB_PYTEST_RC:-0}" ;;
@@ -42,6 +43,7 @@ exit "${STUB_RENDER_RC:-0}"
 # files it was given, so a test can tell which files a scan saw.
 TOOL_STUB = r"""#!/bin/sh
 printf '%s\n' "$(basename "$0") $*" >> "$STUB_LOG"
+if [ "$1" = nextest ]; then exit "${STUB_NEXTEST_RC:-0}"; fi
 if [ "$(basename "$0")" = gitleaks ] && [ "$1" = dir ]; then
   find . -type f | sed 's|^\./|gitleaks-file |' >> "$STUB_LOG"
 fi
@@ -239,7 +241,7 @@ def test_rust_workspace_when_checking_then_format_lint_and_data_free_tests_run_b
     and the golden parity tests do not"""
     add_rust_workspace(repo)
 
-    result = run_check(repo, stub_bin)
+    result = run_check(repo, stub_bin, {"RECOG_NEXTEST": "0"})
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "=== rust ===" in result.stdout
@@ -256,6 +258,30 @@ def test_rust_workspace_when_checking_then_format_lint_and_data_free_tests_run_b
     assert result.calls.index(cargo[-1]) < next(
         i for i, c in enumerate(result.calls) if "-m pytest" in c
     )
+
+
+def test_runners_installed_when_checking_then_tests_run_in_parallel(repo, stub_bin):
+    add_rust_workspace(repo)
+    shutil.copy2(stub_bin[0] / "cargo", stub_bin[0] / "cargo-nextest")
+    result = run_check(repo, stub_bin, {"STUB_XDIST_RC": "0"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(c.startswith("cargo nextest run ") for c in result.calls)
+    assert "python -m pytest -q -m not e2e -n 4 --dist worksteal" in result.calls
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_nextest_requested_when_checking_then_keep_doctests_and_propagate_failure(
+    repo, stub_bin, code
+):
+    add_rust_workspace(repo)
+    result = run_check(repo, stub_bin, {"RECOG_NEXTEST": "1", "STUB_NEXTEST_RC": str(code)})
+    assert result.returncode == code
+    assert (
+        "cargo nextest run --workspace --exclude speexdsp-aec --ignore-default-filter --retries 0"
+        in result.calls
+    )
+    assert "cargo test --workspace --exclude speexdsp-aec" not in result.calls
+    assert ("cargo test --workspace --exclude speexdsp-aec --doc" in result.calls) == (code == 0)
 
 
 def test_golden_data_when_configured_then_parity_tests_run_too(repo, stub_bin):
@@ -468,6 +494,7 @@ def test_ci_uses_python_312(workflow):
 
 def test_ci_installs_the_python_tools_the_remaining_tests_need(workflow):
     assert "pip install -r deploy/python/requirements-quality.txt" in _run_script(workflow)
+    assert "pytest-xdist==" in _run_script(workflow)
 
 
 def test_ci_installs_the_linters_check_script_requires(workflow):
@@ -510,7 +537,9 @@ def test_ci_when_gate_measures_rust_then_a_pinned_cargo_llvm_cov_and_llvm_tools_
         if str(step.get("uses", "")).startswith("taiki-e/install-action")
     ]
     assert len(installs) == 1
-    assert re.fullmatch(r"cargo-llvm-cov@\d+\.\d+\.\d+", installs[0])
+    assert re.fullmatch(r"cargo-llvm-cov@\d+\.\d+\.\d+,cargo-nextest@\d+\.\d+\.\d+", installs[0])
+    check = next(step for step in _steps(workflow) if step.get("name") == "Run checks")
+    assert check["env"]["RECOG_NEXTEST"] == "${{ runner.os == 'Linux' && '1' || '0' }}"
 
 
 def test_push_to_main_when_selecting_the_baseline_then_the_script_reads_accepted_runs(workflow):

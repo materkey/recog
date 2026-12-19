@@ -832,10 +832,18 @@ def test_coverage_report_when_paths_do_not_join_then_measurement_fails(
         quality.rust_coverage(repository, tmp_path, "head")
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_no_runner_choice_when_measuring_then_use_nextest_if_present(monkeypatch, installed):
+    monkeypatch.delenv("RECOG_NEXTEST", raising=False)
+    monkeypatch.setattr(quality.shutil, "which", lambda name: name if installed else None)
+    assert quality.use_nextest() is installed
+
+
 @needs_tree_sitter_rust
 def test_coverage_report_when_paths_join_then_production_files_are_returned(
     repository, tmp_path, monkeypatch
 ):
+    monkeypatch.setenv("RECOG_NEXTEST", "0")
     calls = []
     lcov = f"SF:{repository}/crates/demo/src/lib.rs\nDA:1,3\nDA:2,0\nend_of_record\n"
     lcov += "SF:/registry/serde/src/lib.rs\nDA:1,1\nend_of_record\n"
@@ -901,9 +909,11 @@ def test_listed_test_target_absent_from_a_tree_when_measured_then_left_out(
 
 
 @needs_tree_sitter_rust
+@pytest.mark.parametrize("nextest", ["0", "1"])
 def test_crate_with_data_bound_tests_when_measured_then_only_its_listed_targets_run(
-    repository, tmp_path, monkeypatch
+    repository, tmp_path, monkeypatch, nextest
 ):
+    monkeypatch.setenv("RECOG_NEXTEST", nextest)
     (repository / "crates/speexdsp-aec/src").mkdir(parents=True)
     (repository / "crates/speexdsp-aec/tests").mkdir()
     for target in ("properties", "cli", "adapted_golden"):
@@ -912,7 +922,10 @@ def test_crate_with_data_bound_tests_when_measured_then_only_its_listed_targets_
     lcov = f"SF:{repository}/crates/demo/src/lib.rs\nDA:1,1\nend_of_record\n"
     monkeypatch.setattr(quality, "run", fake_cargo(lcov, calls))
     quality.rust_coverage(repository, tmp_path, "head")
-    assert calls[1] == ["cargo", "llvm-cov", "--no-report", "--workspace", "--exclude=speexdsp-aec"]
+    args = ["--no-report", "--workspace", "--exclude=speexdsp-aec"]
+    if nextest == "1":
+        args = ["nextest", *args, "--ignore-default-filter", "--retries", "0"]
+    assert calls[1] == ["cargo", "llvm-cov", *args]
     assert calls[2] == [
         "cargo",
         "llvm-cov",

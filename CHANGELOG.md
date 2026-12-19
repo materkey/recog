@@ -7,6 +7,14 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-19
+
+### Changed
+
+- Local checks use cargo-nextest and pytest-xdist when available. Set
+  `RECOG_NEXTEST=0` to keep the Rust tests on Cargo. The tools are optional
+  after `git pull`. No service update is needed for this change.
+
 ## 2026-12-18
 
 ### Changed

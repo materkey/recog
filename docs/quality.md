@@ -18,7 +18,7 @@ runtime setup and require Python 3.12 or newer:
 ```bash
 # Into the interpreter scripts/check.sh uses (RECOG_CHECK_PYTHON, else python3),
 # with PyYAML for the workflow's tests, as in CI.
-python3 -m pip install -r deploy/python/requirements-quality.txt pyyaml
+python3 -m pip install -r deploy/python/requirements-quality.txt pyyaml pytest-xdist==3.8.0
 # ESLint and c8 with monocart for the JavaScript part (Node 22.13 or newer), both systems,
 # jscpd for the comparison of Rust functions by structure, and the extension's jest
 # for its coverage:
@@ -30,8 +30,11 @@ npm ci --prefix browser-extension
 cargo install cargo-llvm-cov --version 0.9.1 --locked
 rustup component add llvm-tools-preview
 python3 scripts/quality.py --base origin/main --output .local/quality
-# The same gate as part of the regular checks (what CI runs):
+# The same gate as part of the regular checks:
 RECOG_QUALITY_BASE=origin/main ./scripts/check.sh
+# To run independent Rust tests in parallel as on Linux CI:
+cargo install cargo-nextest --version 0.9.154 --locked
+RECOG_NEXTEST=1 RECOG_QUALITY_BASE=origin/main ./scripts/check.sh
 # Only the Ruff lint and format check of changed lines, in seconds:
 python3 scripts/quality.py --style-only --base origin/main
 ```
@@ -218,6 +221,15 @@ With `SPEEXDSP_AEC_GOLDEN` set it also runs
 the parity tests against pyaec (`crates/speexdsp-aec/README.md`). cargo comes from
 rustup (https://rustup.rs) with the clippy and rustfmt components; CI uses the
 runner's stable toolchain, so a new clippy lint can fail a run that passed before.
+
+Both `check.sh` and `quality.py` select [cargo-nextest](https://nexte.st/) when
+installed. Set `RECOG_NEXTEST=1` to require it or `RECOG_NEXTEST=0` to use
+`cargo test`. With nextest, `quality.py` uses `cargo llvm-cov nextest`
+for both revisions. Each test runs in its own process. The checks ignore the
+nextest default filter and disable retries. A missing runner or a failed test
+stops the check. Cargo still runs doctests and the selected echo canceller
+targets. Nextest starts the real-time replay early so that the other tests
+can run while it waits for recorded events.
 
 CRAP calculation, coverage joins, function identity and duplicate detection come
 from pinned **crapkit 0.7.3**, not a local complexity implementation. It uses the

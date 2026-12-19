@@ -830,7 +830,13 @@ async fn capture_of_a_gone_session_returns_empty_and_logs_the_refusal() {
     let text = runner.capture().await.unwrap();
     // then
     assert_eq!(text, "");
-    assert!(capture.text().to_lowercase().contains("capture"), "{}", capture.text());
+    let first = capture.text();
+    assert!(first.to_lowercase().contains("capture"), "{first}");
+
+    // A reset must let the same refusal through again within the rate limit.
+    log::reset_rate_limits();
+    runner.capture().await.unwrap();
+    assert_eq!(capture.text(), format!("{first}\n{first}"));
 }
 
 #[tokio::test]

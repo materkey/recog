@@ -119,7 +119,16 @@ if [ -f Cargo.toml ]; then
     cargo test -p speexdsp-aec --doc
     # Every other crate in one run: a run per crate built a shared dependency
     # again for each set of features it was asked with (tokio eight times).
-    cargo test --workspace --exclude speexdsp-aec
+    if [ -z "${RECOG_NEXTEST+x}" ] && command -v cargo-nextest > /dev/null; then
+        export RECOG_NEXTEST=1
+    fi
+    if [ "${RECOG_NEXTEST:-}" = 1 ]; then
+        cargo nextest run --workspace --exclude speexdsp-aec --ignore-default-filter --retries 0
+        # Nextest runs test binaries. Cargo also checks examples in documentation.
+        cargo test --workspace --exclude speexdsp-aec --doc
+    else
+        cargo test --workspace --exclude speexdsp-aec
+    fi
     if [ -n "${SPEEXDSP_AEC_GOLDEN:-}" ]; then
         cargo test -p speexdsp-aec --test parity --test fft_parity
     fi
@@ -153,7 +162,11 @@ else
             --output "${RECOG_QUALITY_OUTPUT:-.local/quality}"
     fi
     step "pytest"
-    "$PYTHON" -m pytest -q -m "not e2e"
+    if "$PYTHON" -c 'import xdist' 2>/dev/null; then
+        "$PYTHON" -m pytest -q -m "not e2e" -n 4 --dist worksteal
+    else
+        "$PYTHON" -m pytest -q -m "not e2e"
+    fi
 fi
 
 printf '\ncheck: OK\n'

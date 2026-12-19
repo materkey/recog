@@ -1,0 +1,4 @@
+# Start the wall-clock replay first so its waits overlap other tests.
+[[profile.default.overrides]]
+filter = 'package(recog-live) & binary(=replay)'
+priority = 100

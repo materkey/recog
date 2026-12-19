@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 import shutil
@@ -169,6 +170,11 @@ def versions(packages=None):
     return result
 
 
+def use_nextest():
+    choice = os.environ.get("RECOG_NEXTEST")
+    return shutil.which("cargo-nextest") is not None if choice is None else choice == "1"
+
+
 def rust_tools():
     """rustc and cargo-llvm-cov as found: CI pins cargo-llvm-cov, rustc is the runner's stable."""
     result = {}
@@ -183,6 +189,8 @@ def rust_tools():
                 f"{name} is not available ({error}); install cargo-llvm-cov and the "
                 "llvm-tools component (docs/quality.md)"
             ) from error
+    if use_nextest():
+        result["cargo-nextest"] = run(["cargo", "nextest", "--version"], ROOT).splitlines()[0]
     return result
 
 
@@ -200,6 +208,9 @@ def tests(root, output):
     """The pytest suite (shell scripts and tooling) passes or fails; no Python is measured."""
     env = {**os.environ, "PYTHONPATH": str(root)}
     command = [PYTHON, "-m", "pytest", "-q", "-o", "addopts=", "-m", "not e2e"]
+    # The gate's integration tests run it again on tiny repositories.
+    if "PYTEST_XDIST_WORKER" not in env and importlib.util.find_spec("xdist"):
+        command.extend(["-n", "4", "--dist", "worksteal"])
     run(command, root, env=env, log=output / "head-tests.log")
 
 
@@ -236,9 +247,12 @@ def rust_coverage(root, output, label):
     # counted or not, in an order that follows the build's paths.
     env = {**os.environ, "CARGO_TARGET_DIR": str(cargo_target_dir()), "CARGO_INCREMENTAL": "1"}
     restricted = [name for name in RUST_RESTRICTED_TESTS if (root / CRATES / name).is_dir()]
+    workspace = ["--no-report", "--workspace", *(f"--exclude={name}" for name in restricted)]
+    if use_nextest():
+        workspace = ["nextest", *workspace, "--ignore-default-filter", "--retries", "0"]
     steps = [
         ("clean", ["clean", "--workspace"]),
-        ("tests", ["--no-report", "--workspace", *(f"--exclude={name}" for name in restricted)]),
+        ("tests", workspace),
         *(
             (name, ["--no-report", "-p", name, *present_targets(root / CRATES / name)])
             for name in restricted
