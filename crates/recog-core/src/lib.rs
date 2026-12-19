@@ -15,7 +15,6 @@ pub mod data_dir;
 pub mod image_parts;
 pub mod install;
 pub mod install_config;
-pub mod meeting_context;
 pub mod meeting_storage;
 pub mod multipart;
 pub mod paths;

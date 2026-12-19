@@ -1865,6 +1865,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "recog-context"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "recog-core",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "recog-copilot"
 version = "0.1.0"
 dependencies = [
@@ -1945,6 +1955,7 @@ dependencies = [
  "realfft",
  "recog-ai",
  "recog-bridge",
+ "recog-context",
  "recog-core",
  "recog-install",
  "recog-zoom",

@@ -8,6 +8,7 @@ members = [
     "crates/recog-asr-server",
     "crates/recog-bridge",
     "crates/recog-copilot",
+    "crates/recog-context",
     "crates/recog-core",
     "crates/recog-desktop",
     "crates/recog-install",

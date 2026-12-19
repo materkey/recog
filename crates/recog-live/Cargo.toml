@@ -33,6 +33,7 @@ nix = { version = "0.31.3", default-features = false, features = ["signal", "fs"
 # The model lock is reentrant, as Python's threading.RLock: the refine worker holds
 # it around a callback that may take it again inside the ASR.
 parking_lot = "0.12.5"
+recog-context = { path = "../recog-context" }
 recog-core = { path = "../recog-core" }
 # Which captured chunks hold speech: the live gate of `live/speech.rs`.
 silero-vad = { path = "../silero-vad" }

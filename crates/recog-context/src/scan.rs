@@ -3,7 +3,7 @@
 
 use md5::{Digest as _, Md5};
 
-use crate::pyjson::{self, Value};
+use recog_core::pyjson::{self, Value};
 
 /// What a printed line adds to a row's speaker and text: `corrected #id [HH:MM:SS] (?): `.
 const FRAME_COST: usize = 64;
@@ -237,7 +237,7 @@ pub fn scan(rows: &[Option<Value>], ended: bool, position: &Position, budget: us
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pyjson::{Value, object};
+    use recog_core::pyjson::{Value, object};
 
     fn row(id: i64, speaker: &str, text: &str) -> Option<Value> {
         Some(object([

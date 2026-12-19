@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use recog_ai::settings::{AiSettingsStore, access_of};
-use recog_core::meeting_context::{Batch, ContextStore, ScreenStore};
+use recog_context::{Batch, ContextStore, ScreenStore};
 use recog_core::meeting_storage::MeetingStorage;
 use recog_core::privacy::{self, PrivacySource as _, PrivacyStore};
 use recog_core::pyjson::{Map, Value};

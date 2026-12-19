@@ -6,8 +6,8 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use super::*;
-use crate::image_parts::Format;
-use crate::meeting_storage::{MeetingStorage, NewSegment, SessionMode, StorageOptions};
+use recog_core::image_parts::Format;
+use recog_core::meeting_storage::{MeetingStorage, NewSegment, SessionMode, StorageOptions};
 
 const ROOM: &str = "https://example.ktalk.ru/room-1";
 

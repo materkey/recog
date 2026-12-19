@@ -12,7 +12,7 @@ use recog_bridge::hooks::{
     GoldenTap, IdentitySource, IncrementGenerator, LiveEvents, MeetingCapture, PcmChunk as BridgePcmChunk, PolicySource,
 };
 use recog_bridge::{Bridge, BridgeConfig};
-use recog_core::meeting_context::ScreenStore;
+use recog_context::ScreenStore;
 use recog_core::meeting_storage::{GeneratedTitle, MeetingStorage, StorageOptions, TitleGenerator, TitleRequest};
 use recog_core::pyjson::{Map, Value};
 

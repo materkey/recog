@@ -3,6 +3,8 @@
 //! attached, how far it has read, what it was given of every row, and the speaker
 //! aliases it has numbered.
 
+#![forbid(unsafe_code)]
+
 mod scan;
 pub use scan::*;
 mod screens;
@@ -15,8 +17,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::pyjson::{self, Map, Value, object};
-use crate::{paths, privacy};
+use recog_core::pyjson::{self, Map, Value, object};
+use recog_core::{paths, privacy};
 
 /// A cursor nobody read for this long belongs to a chat that is gone; the next attach
 /// removes it.

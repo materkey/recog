@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{ContextError, age, io_error};
-use crate::image_parts::Format;
-use crate::paths;
+use recog_core::image_parts::Format;
+use recog_core::paths;
 
 /// How long a saved frame stays.
 pub const SCREEN_RETENTION: Duration = Duration::from_secs(24 * 3600);
