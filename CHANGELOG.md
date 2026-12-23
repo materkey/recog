@@ -7,6 +7,16 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-23
+
+### Changed
+
+- Speakers of the Zoom application are named again with Zoom Workplace 7.2.5,
+  which tells the active speaker only to VoiceOver: recog now follows the tile
+  Zoom raises above the others. In a window with several tiles the first name
+  appears once the speaker changes, and again so after somebody joins or
+  leaves. Run `cargo setup` between calls.
+
 ## 2026-12-19
 
 ### Changed

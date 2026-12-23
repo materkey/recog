@@ -79,7 +79,9 @@ Checked on Zoom Workplace 7.1.9 with a scripted test meeting, gallery view,
 video off:
 
 - Remote speech is attributed to the participant Zoom marks as the active
-  speaker. The mark stays on the last speaker during silence.
+  speaker. The mark stays on the last speaker during silence. Zoom 7.2.5 words
+  the mark only while VoiceOver is on; without it the speaker is the tile Zoom
+  raises above the others ("How the tree is read").
 - In a meeting of two Zoom marks nobody. The other participant's speech is
   then attributed by the general rule for a single remote participant with
   the microphone on, and those segments carry the uncertainty mark: the name
@@ -119,6 +121,20 @@ Ghidra pseudocode), not only what test meetings happened to show:
   of the number of available videos against two. A meeting of two showed no `active
   speaker` during a minute of the other participant's speech; meetings of
   three and more show it.
+- **Speaker mark since Zoom Workplace 7.2.5**: `accessibilityLabel` appends
+  `active speaker` only when `[ZMAXHelper isVoiceOverOn]` holds, and the frame
+  no longer needs more than two videos (`-[VideoUI
+  enableShowBorderForVideoRenderView:]` checks `isActiveVideo`). Without
+  VoiceOver no tile words the speaker, but the order of the tiles still tells
+  it: `-[ZMMTThumbnailView updateActiveVideoView:]` (`zVideoUIBridge`) sorts
+  the tiles on every change of the active one, with a comparison that puts the
+  active tile last and leaves the rest equal, whatever their number. On a live
+  webinar with two panelists the frame seen in window captures was on the last
+  tile, apart from the moments of the switch; a meeting of three or more was
+  not looked at. Until somebody has spoken the last tile is just the last one,
+  so only a change of the last tile, with the same tiles on screen, names the
+  speaker (`crates/recog-zoom/src/raised.rs`). The order is ignored in a
+  meeting where Zoom has worded the mark.
 - **Name tag** (`ZMMTVRInfoTagView`): a button described by the display name,
   or by `View <name>'s profile` when Zoom can show the participant's profile
   card (`canShowVCard`); that wording is not localized either. A tab group is
@@ -167,6 +183,16 @@ Limits:
   Russian the mute wording was observed on a live meeting, the speaker mark
   was not (the binary passes it through `unlocalized`, and it has no entry in
   Zoom's localization files).
+- **Before the first change of speaker.** Without the worded mark nobody in a
+  window with several tiles is known to speak until Zoom raises one of them.
+  Speech recorded before that is `Unknown` when several remote participants
+  have the microphone on. The same holds whenever the tiles on screen change
+  (somebody joins or leaves, another page, the way back from minimal view),
+  until the next change of speaker, unless the speaker's tile is still the
+  last one. Minimal view with its single tile names the speaker at once.
+- **Tiles reordered by hand.** Without the worded mark a tile dragged so that it
+  becomes the last one in the tree is taken for the speaker until Zoom raises
+  another. Follows from the code; not exercised.
 - **No meeting number.** The application does not expose it, so every
   application meeting is recorded under `https://zoom.us/app`. Rejoining within
   ten minutes continues the same recording; two different meetings inside that

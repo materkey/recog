@@ -30,6 +30,7 @@ pub mod helper_app;
 pub mod helper_link;
 pub mod log;
 pub mod py;
+mod raised;
 pub mod run;
 pub mod session;
 pub mod settings;

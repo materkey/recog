@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::frame::{Frame, Participant, Speaker};
 use crate::py::{self, PyError, PyResult};
+use crate::raised::RaisedTile;
 use crate::tile::{self, ACTIVE_TOKEN, Tile, VIDEO_TOKENS};
 use crate::vocabulary::Vocabulary;
 
@@ -67,35 +68,51 @@ fn get<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a Val
     map.get(key).filter(|value| !value.is_null())
 }
 
-/// Participant tiles by name, and the tab groups that look like one but name nobody.
-fn read_tiles(snapshot: &serde_json::Map<String, Value>, vocabulary: &Vocabulary) -> PyResult<(Tiles, Vec<Value>)> {
-    let mut tiles = Tiles::new();
-    let mut unread = Vec::new();
+/// What the described tab groups of one snapshot say.
+#[derive(Default)]
+struct Read {
+    /// Participant tiles by name.
+    tiles: Tiles,
+    /// The tab groups that look like a tile but name nobody.
+    unread: Vec<Value>,
+    /// The names of both in tree order, `None` for the latter.
+    order: Vec<Option<String>>,
+    /// Whether any of them carries the speaker mark.
+    marked: bool,
+}
+
+fn read_tiles(snapshot: &serde_json::Map<String, Value>, vocabulary: &Vocabulary) -> PyResult<Read> {
+    let mut read = Read::default();
     let raws = match snapshot.get("tiles") {
         None => Vec::new(),
         Some(raws) => py::items(raws)?,
     };
     for raw in raws {
-        read_tile(&raw, vocabulary, &mut tiles, &mut unread)?;
+        read_tile(&raw, vocabulary, &mut read)?;
     }
-    Ok((tiles, unread))
+    Ok(read)
 }
 
 /// One described tab group: a participant tile into `tiles`, or into `unread` when it
 /// words a participant's state but names nobody.
-fn read_tile(raw: &Value, vocabulary: &Vocabulary, tiles: &mut Tiles, unread: &mut Vec<Value>) -> PyResult<()> {
+fn read_tile(raw: &Value, vocabulary: &Vocabulary, read: &mut Read) -> PyResult<()> {
     let fields = object(raw)?;
     let description = fields.get("description").cloned().unwrap_or_else(|| Value::from(""));
     let Some(name) = tile::tile_name_value(&description, &buttons(fields)?)? else {
         // Any other described tab group is not a tile; one that words a
         // participant's state is a tile Zoom now names differently.
         if words_a_state(&description, vocabulary)? {
-            unread.push(raw.clone());
+            read.marked |= tile::tokens(py::text(&description, "split")?).contains(ACTIVE_TOKEN);
+            read.unread.push(raw.clone());
+            read.order.push(None);
         }
         return Ok(());
     };
     let description = py::text(&description, "startswith")?;
-    add_tile(tiles, tile::parse_tile(&name, description, vocabulary));
+    let parsed = tile::parse_tile(&name, description, vocabulary);
+    read.marked |= parsed.active;
+    add_tile(&mut read.tiles, parsed);
+    read.order.push(Some(name));
     Ok(())
 }
 
@@ -142,6 +159,9 @@ pub struct ZoomAppSession {
     // comes without a menu bar.
     own_mic_muted: Option<bool>,
     menu_seen: bool,
+    // Who speaks when Zoom does not word it, and whether it did in this meeting.
+    raised: RaisedTile,
+    mark_seen: bool,
     sent_participants: Option<Frame>,
     sent_speaker: Option<Option<Speaker>>,
 }
@@ -166,6 +186,8 @@ impl ZoomAppSession {
             self_name: None,
             own_mic_muted: None,
             menu_seen: false,
+            raised: RaisedTile::default(),
+            mark_seen: false,
             sent_participants: None,
             sent_speaker: None,
         }
@@ -216,8 +238,10 @@ impl ZoomAppSession {
 
     /// The frames of a snapshot the helper reports as a meeting.
     fn meeting_frames(&mut self, snapshot: &serde_json::Map<String, Value>, now: f64) -> PyResult<Vec<Frame>> {
-        let (tiles, unread) = read_tiles(snapshot, &self.vocabulary)?;
+        let Read { tiles, unread, order, marked } = read_tiles(snapshot, &self.vocabulary)?;
         self.unread = unread;
+        self.raised.observe(order);
+        self.mark_seen |= marked;
         let minimal = snapshot.get("view").and_then(Value::as_str) == Some("minimal");
         if minimal && tiles.is_empty() {
             // Without the meeting window the helper reports the tab groups of every
@@ -242,9 +266,11 @@ impl ZoomAppSession {
         let within_debounce = self.last_meeting_at.is_some_and(|at| now - at < LEAVE_DEBOUNCE_S);
         if !within_debounce {
             // The meeting is over, joined or not: what its menu said about the user's
-            // microphone must not speak for the next one.
+            // microphone, and who was speaking, must not speak for the next one.
             self.own_mic_muted = None;
             self.menu_seen = false;
+            self.raised = RaisedTile::default();
+            self.mark_seen = false;
         }
         if !self.joined || self.last_meeting_at.is_none() {
             self.rejected_at = None;
@@ -322,10 +348,12 @@ impl ZoomAppSession {
     fn speaker(&self, tiles: &Tiles, minimal: bool) -> Option<Speaker> {
         // Minimal view has no "active speaker" wording: its only tile is the speaker.
         let single = minimal && tiles.len() == 1;
+        // Zoom's own word wins: the order counts only in a meeting where it never came.
+        let raised = self.raised.name().filter(|_| !self.mark_seen);
         tiles
             .iter()
             .map(|(_, tile)| tile)
-            .filter(|tile| single || tile.active)
+            .filter(|tile| single || tile.active || raised == Some(tile.name.as_str()))
             .find(|tile| tile.muted != Some(true))
             .map(|tile| Speaker {
                 id: tile.name.clone(),

@@ -172,6 +172,135 @@ fn given_nobody_marked_when_processed_then_speaker_is_null() {
     assert!(speaker_of(&sent).is_null());
 }
 
+/// Zoom 7.2.5 without VoiceOver: no speaker mark, only the order of the tiles.
+fn unmarked(names: &[&str]) -> Value {
+    let tiles: Vec<_> = names.iter().map(|name| tile(name, &["Computer audio unmuted", "Video on"])).collect();
+    meeting(&tiles)
+}
+
+#[test]
+fn given_no_speaker_mark_when_a_tile_is_raised_to_the_end_then_it_is_the_speaker() {
+    let mut session = joined_session(100.0);
+    frames(&mut session, &unmarked(&["Alice", "Bob"]), 101.0);
+
+    let raised = frames(&mut session, &unmarked(&["Bob", "Alice"]), 102.0);
+    let back = frames(&mut session, &unmarked(&["Alice", "Bob"]), 103.0);
+
+    assert_eq!(kinds(&raised), ["speaker_update"]);
+    assert_eq!(speaker_of(&raised)["name"], "Alice");
+    assert_eq!(speaker_of(&back)["name"], "Bob");
+}
+
+#[test]
+fn given_a_raised_speaker_when_the_order_stays_then_the_speaker_stays() {
+    let mut session = joined_session(100.0);
+    frames(&mut session, &unmarked(&["Alice", "Bob"]), 101.0);
+    frames(&mut session, &unmarked(&["Bob", "Alice"]), 102.0);
+
+    assert!(frames(&mut session, &unmarked(&["Bob", "Alice"]), 103.0).is_empty());
+}
+
+#[test]
+fn given_a_raised_speaker_when_the_tiles_vanish_for_a_moment_then_the_speaker_returns_with_them() {
+    let mut session = joined_session(100.0);
+    frames(&mut session, &unmarked(&["Alice", "Bob"]), 101.0);
+    frames(&mut session, &unmarked(&["Bob", "Alice"]), 102.0);
+
+    assert!(speaker_of(&frames(&mut session, &meeting(&[]), 103.0)).is_null());
+    assert_eq!(speaker_of(&frames(&mut session, &unmarked(&["Bob", "Alice"]), 104.0))["name"], "Alice");
+}
+
+#[test]
+fn given_a_raised_speaker_when_another_participant_takes_the_end_by_joining_then_speaker_is_null() {
+    let mut session = joined_session(100.0);
+    frames(&mut session, &unmarked(&["Alice", "Bob"]), 101.0);
+    frames(&mut session, &unmarked(&["Bob", "Alice"]), 102.0);
+
+    let joined = frames(&mut session, &unmarked(&["Bob", "Alice", "Carol"]), 103.0);
+    let raised = frames(&mut session, &unmarked(&["Bob", "Carol", "Alice"]), 104.0);
+
+    assert!(speaker_of(&joined).is_null());
+    assert_eq!(speaker_of(&raised)["name"], "Alice");
+}
+
+#[test]
+fn given_a_raised_speaker_when_another_participant_leaves_then_the_speaker_stays() {
+    let mut session = joined_session(100.0);
+    frames(&mut session, &unmarked(&["Alice", "Bob", "Carol"]), 101.0);
+    frames(&mut session, &unmarked(&["Bob", "Carol", "Alice"]), 102.0);
+
+    let sent = frames(&mut session, &unmarked(&["Bob", "Alice"]), 103.0);
+
+    assert!(!kinds(&sent).contains(&"speaker_update"));
+}
+
+#[test]
+fn given_a_raised_tile_is_muted_when_processed_then_speaker_is_null() {
+    let mut session = joined_session(100.0);
+    let muted = tile("Alice", &["Computer audio muted"]);
+    frames(&mut session, &meeting(&[muted.clone(), tile("Bob", &[])]), 101.0);
+
+    // Nobody was the speaker before either, so nothing is sent.
+    assert!(frames(&mut session, &meeting(&[tile("Bob", &[]), muted]), 102.0).is_empty());
+}
+
+#[test]
+fn given_a_raised_speaker_when_a_tile_that_names_nobody_is_raised_then_speaker_is_null() {
+    let mut session = joined_session(100.0);
+    let unnamed = group("Carol, Computer audio unmuted, Video on", &["Carol (she)"]);
+    let (alice, bob) = (tile("Alice", &[]), tile("Bob", &[]));
+    frames(&mut session, &meeting(&[alice.clone(), unnamed.clone(), bob.clone()]), 101.0);
+    frames(&mut session, &meeting(&[unnamed.clone(), bob.clone(), alice.clone()]), 102.0);
+
+    assert!(speaker_of(&frames(&mut session, &meeting(&[bob, alice, unnamed]), 103.0)).is_null());
+}
+
+#[test]
+fn given_zoom_words_the_mark_when_another_tile_is_raised_then_the_order_is_ignored() {
+    let mut session = joined_session(100.0);
+    frames(&mut session, &meeting(&[tile("Alice", &["active speaker"]), tile("Bob", &[])]), 101.0);
+
+    let sent = frames(&mut session, &meeting(&[tile("Bob", &[]), tile("Alice", &[])]), 102.0);
+
+    assert!(speaker_of(&sent).is_null());
+}
+
+#[test]
+fn given_zoom_marks_a_tile_that_names_nobody_when_another_tile_is_raised_then_the_order_is_ignored() {
+    let mut session = joined_session(100.0);
+    let unnamed = group("Carol, Computer audio unmuted, Video on, active speaker", &["Carol (she)"]);
+    let (alice, bob) = (tile("Alice", &[]), tile("Bob", &[]));
+    frames(&mut session, &meeting(&[alice.clone(), bob.clone(), unnamed.clone()]), 101.0);
+
+    let sent = frames(&mut session, &meeting(&[bob, unnamed, alice]), 102.0);
+
+    assert!(!kinds(&sent).contains(&"speaker_update"));
+}
+
+#[test]
+fn given_a_raised_speaker_when_the_minimal_view_showed_another_then_the_old_one_does_not_return() {
+    let mut session = joined_session(100.0);
+    frames(&mut session, &unmarked(&["Alice", "Bob"]), 101.0);
+    frames(&mut session, &unmarked(&["Bob", "Alice"]), 102.0);
+
+    let minimal = frames(&mut session, &meeting_in("minimal", &[tile("Bob", &[])], &[]), 103.0);
+    let window = frames(&mut session, &unmarked(&["Bob", "Alice"]), 104.0);
+
+    assert_eq!(speaker_of(&minimal)["name"], "Bob");
+    assert!(speaker_of(&window).is_null());
+}
+
+#[test]
+fn given_a_meeting_with_a_raised_speaker_ended_when_the_next_one_starts_then_nobody_speaks_yet() {
+    let mut session = joined_session(100.0);
+    frames(&mut session, &unmarked(&["Alice", "Bob"]), 101.0);
+    frames(&mut session, &unmarked(&["Bob", "Alice"]), 102.0);
+    frames(&mut session, &idle(), 102.0 + LEAVE_DEBOUNCE_S + 1.0);
+    frames(&mut session, &unmarked(&["Bob", "Alice"]), 200.0);
+
+    assert!(speaker_of(&frames(&mut session, &unmarked(&["Bob", "Alice"]), 201.0)).is_null());
+}
+
 #[test]
 fn given_marked_speaker_is_muted_when_processed_then_speaker_is_null() {
     let mut session = joined_session(100.0);
