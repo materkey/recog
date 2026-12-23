@@ -12,4 +12,7 @@ regexes = [
   '''(key: |CACHE_KEY = )'recog\.meetings\.v1'[,;]''',
   # Reasoning-effort values in AI settings tests.
   '''task_payload\(api, claude_effort='[a-z]+'\)''',
+  # The extension's public key in its manifest, which fixes the extension id. The
+  # prefix is the header of an RSA-2048 public key; a private key starts otherwise.
+  '''"key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A[A-Za-z0-9+/=]+"''',
 ]
