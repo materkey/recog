@@ -13,6 +13,7 @@ use std::time::Duration;
 use live_support::{FakeConference, Rig, RigOptions, T0, field, rig, silence, speech, text};
 use recog_core::pyjson::Value;
 use recog_live::asr::{AsrError, Word};
+use recog_live::config::{PCM_CHUNK_DURATION_S, SPEAKER_TURN_GAP};
 use recog_live::live::LiveOptions;
 use recog_live::per_speaker::{BatchedChunk, IngestOptions, PcmChunk, PerSpeakerIngest};
 use recog_live::refine::{RefineOptions, RefineResult, RefineTask, RefineWorker, new_model_lock};
@@ -658,12 +659,17 @@ fn a_refine_worker_end_to_end_running_rewrites_the_row_through_the_ingest() {
         sample_rate: 16_000,
         pcm: loud(16_000).iter().flat_map(|v| v.to_le_bytes()).collect(),
     });
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline
-        && !r.rows().first().is_some_and(|row| field(row, "refined") == &Value::Bool(true))
-    {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let wait_for_row = |refined: bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline
+            && r.rows().first().is_none_or(|row| field(row, "refined") != &Value::Bool(refined))
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_for_row(false);
+    r.clock.advance(PCM_CHUNK_DURATION_S + SPEAKER_TURN_GAP + 0.1);
+    wait_for_row(true);
     // then
     let rows = r.rows();
     assert_eq!(text(&rows[0], "text"), "Привет Мир", "{rows:?}");

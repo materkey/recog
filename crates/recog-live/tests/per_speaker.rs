@@ -80,13 +80,10 @@ fn wait_for(received: &Received, timeout: Duration) -> bool {
     !received.lock().unwrap().is_empty()
 }
 
+/// The wait for a chunk that never comes, then the pause.
 fn advance_silence_past_turn_gap(ingest: &PerSpeakerIngest, clock: &ManualClock) {
-    let turn_gap_ms = SPEAKER_TURN_GAP * 1000.0;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
-    let ticks = (turn_gap_ms / PCM_BATCH_INTERVAL_MS as f64).floor() as usize + 2;
-    for _ in 0..ticks {
-        ingest.tick(now(clock));
-    }
+    clock.advance(PCM_CHUNK_DURATION_S + SPEAKER_TURN_GAP + 0.1);
+    ingest.tick(now(clock));
 }
 
 #[test]
@@ -422,20 +419,20 @@ fn production_payloads_when_enqueued_then_the_overlap_is_stripped_from_the_secon
 }
 
 #[test]
-fn idle_ticks_after_a_chunk_when_another_arrives_then_silence_counts_up_and_snaps_back() {
+fn wait_past_the_stride_when_another_chunk_arrives_then_silence_counts_up_and_snaps_back() {
     let clock = clock100();
     let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
     let silence = |i: &PerSpeakerIngest| i.refine_state("p1").unwrap().silence_ms.unwrap();
     ingest.enqueue(second("p1", 1));
     assert_eq!(silence(&ingest), 0.0);
+    clock.advance(PCM_CHUNK_DURATION_S);
     ingest.tick(now(&clock));
     assert_eq!(silence(&ingest), 0.0);
-    #[allow(clippy::cast_precision_loss)]
-    let step = PCM_BATCH_INTERVAL_MS as f64;
-    ingest.tick(now(&clock));
-    assert_eq!(silence(&ingest), step);
-    ingest.tick(now(&clock));
-    assert_eq!(silence(&ingest), 2.0 * step);
+    for waited in [200.0, 400.0] {
+        clock.advance(0.2);
+        ingest.tick(now(&clock));
+        assert!((silence(&ingest) - waited).abs() < 1e-6);
+    }
     ingest.enqueue(second("p1", 2));
     assert_eq!(silence(&ingest), 0.0);
 }
@@ -479,6 +476,51 @@ fn five_seconds_then_a_turn_gap_when_asking_for_a_candidate_then_the_whole_windo
     assert_eq!(task.submitted_at, now(&clock).unwrap());
     assert_eq!(ingest.refine_state("p1").unwrap().watermark_ms, Some(5000.0));
     assert!(ingest.get_refine_candidate("p1").is_none());
+}
+
+/// Speech of one stride, its audio 3 s long without an overlap.
+fn stride(seq: i64) -> PcmChunk {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let samples = PCM_CHUNK_DURATION_S as usize * SR as usize;
+    PcmChunk { pcm: vec![0; 2 * samples], ..chunk("p1", seq) }
+}
+
+#[test]
+fn chunks_a_tick_late_mid_turn_when_ticking_then_the_turn_is_cut_only_after_they_stop() {
+    let clock = clock100();
+    let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
+    #[allow(clippy::cast_precision_loss)]
+    let interval = PCM_BATCH_INTERVAL_MS as f64 / 1000.0;
+    let tick_for = |seconds: f64| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        for _ in 0..(seconds / interval).round() as usize {
+            clock.advance(interval);
+            ingest.tick(now(&clock));
+            assert!(ingest.get_refine_candidate("p1").is_none());
+        }
+    };
+    for seq in 1..=3 {
+        ingest.enqueue(stride(seq));
+        ingest.tick(now(&clock));
+        if seq < 3 {
+            tick_for(PCM_CHUNK_DURATION_S + interval);
+        }
+    }
+    tick_for(PCM_CHUNK_DURATION_S + SPEAKER_TURN_GAP - interval);
+    clock.advance(interval + 0.001);
+    ingest.tick(now(&clock));
+    assert_eq!(ingest.get_refine_candidate("p1").unwrap().pcm_samples.len(), 9 * SR as usize);
+}
+
+#[test]
+fn a_tick_held_up_past_the_pause_when_the_next_one_runs_then_the_whole_wait_counts() {
+    let clock = clock100();
+    let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
+    ingest.enqueue(stride(1));
+    ingest.tick(now(&clock));
+    clock.advance(PCM_CHUNK_DURATION_S + SPEAKER_TURN_GAP);
+    ingest.tick(now(&clock));
+    assert!(ingest.get_refine_candidate("p1").is_some());
 }
 
 #[test]

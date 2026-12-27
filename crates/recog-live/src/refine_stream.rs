@@ -11,6 +11,9 @@ pub(crate) struct RefineStream {
     pub(crate) drained_ms: Option<f64>,
     pub(crate) watermark_ms: f64,
     pub(crate) silence_ms: f64,
+    /// When the last chunk came, on the monotonic clock: for a source heard only
+    /// through its chunks.
+    pub(crate) last_chunk_at: f64,
     pub(crate) continuous_speech_ms: f64,
     pub(crate) sample_rate: u32,
 }
@@ -48,6 +51,15 @@ impl RefineStream {
     pub(crate) fn speech(&mut self, ms: f64) {
         self.silence_ms = 0.0;
         self.continuous_speech_ms += ms;
+    }
+
+    /// The silence at `now` of a source heard only through its chunks. A chunk holds the
+    /// audio up to its arrival and the next one is due a stride later, so only the wait
+    /// beyond the stride is silence: a chunk some milliseconds late must not cut a turn
+    /// as a pause.
+    pub(crate) fn wait_for_chunk(&mut self, now: f64) {
+        self.silence_ms = 0.0;
+        self.silence((now - self.last_chunk_at - PCM_CHUNK_DURATION_S).max(0.0) * 1000.0);
     }
 
     pub(crate) fn silence(&mut self, ms: f64) {

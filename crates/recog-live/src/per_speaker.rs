@@ -29,7 +29,7 @@
 //! - Callback errors are `AsrError` values (`TemporarilyUnavailable` holds the
 //!   batch); their message is logged as Python logs the exception's text.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -115,7 +115,6 @@ pub struct PidRefineState {
     pub silence_ms: Option<f64>,
     pub continuous_speech_ms: Option<f64>,
     pub sample_rate: Option<u32>,
-    pub had_chunk_since_last_tick: bool,
 }
 
 /// The transcribe callback; `Err(TemporarilyUnavailable)` holds the batch for retry.
@@ -192,7 +191,6 @@ struct State {
     streams: BTreeMap<String, RefineStream>,
     /// Python's insertion order for the refine candidates of a tick.
     pid_audio_order: Vec<String>,
-    pids_had_chunk_since_last_tick: BTreeSet<String>,
 }
 
 struct Inner {
@@ -337,7 +335,7 @@ impl PerSpeakerIngest {
 
             let sample_rate = if chunk.sample_rate == 0 { DEFAULT_SAMPLE_RATE } else { chunk.sample_rate };
             strip_overlap(&mut samples, !state.streams.contains_key(&pid), sample_rate);
-            let bounds = append_to_ring(state, &pid, samples, sample_rate);
+            let bounds = append_to_ring(state, &pid, samples, sample_rate, inner.clock.monotonic());
             let buffered = BufferedChunk {
                 chunk,
                 meeting_generation: generation,
@@ -397,7 +395,8 @@ impl PerSpeakerIngest {
             batch_generation = state.last_drain_generation;
         }
         // While ASR is unavailable the gate stays shut: draining is destructive.
-        update_per_pid_silence(&mut state);
+        let at = inner.clock.monotonic();
+        state.streams.values_mut().for_each(|stream| stream.wait_for_chunk(at));
         if state.refine_submit_callback.is_some() {
             active_pids = state.pid_audio_order.clone();
         }
@@ -514,7 +513,6 @@ impl PerSpeakerIngest {
             silence_ms: Some(stream.silence_ms),
             continuous_speech_ms: Some(stream.continuous_speech_ms),
             sample_rate: Some(stream.sample_rate),
-            had_chunk_since_last_tick: state.pids_had_chunk_since_last_tick.contains(pid),
         })
     }
 
@@ -618,7 +616,7 @@ fn strip_overlap(samples: &mut Vec<i16>, first_chunk_for_pid: bool, sample_rate:
 /// The samples onto the pid's audio timeline and refine ring, its silence reset and
 /// its continuous speech grown; the chunk's (start, end) on that timeline, (0, 0) for
 /// no audio.
-fn append_to_ring(state: &mut State, pid: &str, samples: Vec<i16>, sample_rate: u32) -> (f64, f64) {
+fn append_to_ring(state: &mut State, pid: &str, samples: Vec<i16>, sample_rate: u32, at: f64) -> (f64, f64) {
     if samples.is_empty() {
         return (0.0, 0.0);
     }
@@ -627,7 +625,7 @@ fn append_to_ring(state: &mut State, pid: &str, samples: Vec<i16>, sample_rate: 
         RefineStream::default()
     });
     stream.speech(duration_ms(samples.len(), sample_rate));
-    state.pids_had_chunk_since_last_tick.insert(pid.to_owned());
+    stream.last_chunk_at = at;
     stream.append(samples, sample_rate)
 }
 
@@ -642,16 +640,6 @@ fn buffer_chunk(state: &mut State, pid: String, idx: usize, buffered: BufferedCh
         dropped += 1;
     }
     dropped
-}
-
-/// Advance idle participants' silence by one ingest tick.
-fn update_per_pid_silence(state: &mut State) {
-    for (pid, stream) in &mut state.streams {
-        if !state.pids_had_chunk_since_last_tick.contains(pid) {
-            stream.silence(PCM_BATCH_INTERVAL_MS as f64);
-        }
-    }
-    state.pids_had_chunk_since_last_tick.clear();
 }
 
 impl Inner {
