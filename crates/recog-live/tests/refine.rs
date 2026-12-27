@@ -135,65 +135,31 @@ fn counting() -> (TranscribeFn, Arc<Mutex<usize>>) {
 }
 
 #[test]
-fn queued_tasks_when_paused_then_none_runs_and_submits_while_paused_are_dropped() {
+fn tasks_queued_before_and_during_a_pause_when_the_worker_runs_then_each_finishes() {
     let (transcribe, calls) = counting();
-    let applied = Arc::new(Mutex::new(0));
-    let a = applied.clone();
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(Flag::default());
+    let (a, d) = (applied.clone(), done.clone());
     let w = worker(
         transcribe,
-        Arc::new(move |_| {
-            *a.lock().unwrap() += 1;
+        Arc::new(move |r: &RefineResult| {
+            let mut applied = a.lock().unwrap();
+            applied.push(format!("{:?}", r.task.source));
+            if applied.len() == 2 {
+                d.set();
+            }
             Ok(())
         }),
         AbortMode::Cooperative,
     );
     w.submit(task("p1"));
-    w.submit(task("p2"));
     w.pause();
-    w.start();
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(*calls.lock().unwrap(), 0);
-    assert_eq!(*applied.lock().unwrap(), 0);
-    w.submit(task("p3"));
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(*calls.lock().unwrap(), 0);
-    w.stop(Duration::from_secs(1));
-}
-
-#[test]
-fn paused_worker_when_submitting_then_the_task_never_reaches_the_queue() {
-    let (transcribe, calls) = counting();
-    let w = worker(transcribe, no_apply(), AbortMode::Cooperative);
-    w.start();
-    w.pause();
-    w.submit(task("p1"));
     w.submit(task("p2"));
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(*calls.lock().unwrap(), 0);
-    assert_eq!(w.queued(), 0);
-    w.stop(Duration::from_secs(1));
-}
-
-#[test]
-fn resumed_worker_when_submitting_then_the_task_runs() {
-    let done = Arc::new(Flag::default());
-    let d = done.clone();
-    let w = worker(
-        Arc::new(|_, _| Ok(result("ok"))),
-        Arc::new(move |_| {
-            d.set();
-            Ok(())
-        }),
-        AbortMode::Cooperative,
-    );
     w.start();
-    w.pause();
-    w.submit(task("p1"));
-    assert!(!done.wait(Duration::from_millis(200)));
-    w.resume();
-    w.submit(task("p2"));
-    assert!(done.wait(Duration::from_secs(2)), "apply_fn not invoked after resume()");
+    assert!(done.wait(Duration::from_secs(2)), "both windows are addressed to rows already written");
     w.stop(Duration::from_secs(1));
+    assert_eq!(*applied.lock().unwrap(), [r#"Participant("p1")"#, r#"Participant("p2")"#]);
+    assert_eq!(*calls.lock().unwrap(), 2);
 }
 
 #[test]
@@ -209,10 +175,10 @@ fn pause_and_resume_when_reading_is_paused_then_it_follows_them() {
 }
 
 #[test]
-fn pause_landing_during_a_transcribe_when_it_finishes_then_its_result_is_dropped() {
+fn pause_landing_during_a_transcribe_when_it_finishes_then_its_result_is_applied() {
     let entered = Arc::new(Flag::default());
     let release = Arc::new(Flag::default());
-    let applied = Arc::new(Mutex::new(0));
+    let applied = Arc::new(Flag::default());
     let (e, r, a) = (entered.clone(), release.clone(), applied.clone());
     let w = worker(
         Arc::new(move |_, _| {
@@ -221,7 +187,7 @@ fn pause_landing_during_a_transcribe_when_it_finishes_then_its_result_is_dropped
             Ok(result("ok"))
         }),
         Arc::new(move |_| {
-            *a.lock().unwrap() += 1;
+            a.set();
             Ok(())
         }),
         AbortMode::Cooperative,
@@ -231,8 +197,7 @@ fn pause_landing_during_a_transcribe_when_it_finishes_then_its_result_is_dropped
     assert!(entered.wait(Duration::from_secs(1)), "transcribe_fn should have been called");
     w.pause();
     release.set();
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(*applied.lock().unwrap(), 0, "apply_fn must not run when pause() landed mid-transcribe");
+    assert!(applied.wait(Duration::from_secs(2)), "the pause concerns the sound after it");
     w.stop(Duration::from_secs(1));
 }
 

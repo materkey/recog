@@ -203,12 +203,8 @@ impl Default for RefineOptions {
     }
 }
 
-#[derive(Default)]
-struct Queue {
-    paused: bool,
-    /// `None` is the wake-up sentinel `stop` puts.
-    items: VecDeque<Option<Arc<RefineTask>>>,
-}
+/// `None` is the wake-up sentinel `stop` puts.
+type Queue = VecDeque<Option<Arc<RefineTask>>>;
 
 struct Inner {
     model_lock: ModelLock,
@@ -218,6 +214,7 @@ struct Inner {
     queue: Mutex<Queue>,
     queue_cond: Condvar,
     live_pending: AtomicBool,
+    paused: AtomicBool,
     stopped: Event,
 }
 
@@ -251,6 +248,7 @@ impl RefineWorker {
             queue: Mutex::new(Queue::default()),
             queue_cond: Condvar::new(),
             live_pending: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             stopped: Event::default(),
         };
         Self { inner: Arc::new(inner), thread: Mutex::new(None) }
@@ -283,39 +281,38 @@ impl RefineWorker {
         *thread = Some((handle, finished));
     }
 
-    /// Enqueues a task; no-op while paused or stopped.
+    /// Enqueues a task, paused or not; no-op while stopped.
     pub fn submit(&self, task: impl Into<Arc<RefineTask>>) {
         self.inner.submit(task.into());
     }
 
-    /// Pauses processing and drops the queued tasks; the next trigger of their pid
-    /// resubmits with a fresh window.
+    /// The mixed sound is final from here on: no capture window opens while paused. A
+    /// task already built still runs. It is addressed to rows written before the pause,
+    /// and its window is taken only once.
     pub fn pause(&self) {
-        let mut queue = self.inner.lock_queue();
-        queue.paused = true;
-        queue.items.clear();
+        self.inner.paused.store(true, Ordering::SeqCst);
     }
 
-    /// Clears the pause; later submits enqueue again.
+    /// Clears the pause.
     pub fn resume(&self) {
-        self.inner.lock_queue().paused = false;
+        self.inner.paused.store(false, Ordering::SeqCst);
     }
 
     #[must_use]
     pub fn is_paused(&self) -> bool {
-        self.inner.lock_queue().paused
+        self.inner.paused.load(Ordering::SeqCst)
     }
 
     /// Tasks waiting in the queue.
     #[must_use]
     pub fn queued(&self) -> usize {
-        self.inner.lock_queue().items.iter().filter(|t| t.is_some()).count()
+        self.inner.lock_queue().iter().filter(|t| t.is_some()).count()
     }
 
     /// The queued tasks in order, without taking them.
     #[must_use]
     pub fn queued_tasks(&self) -> Vec<Arc<RefineTask>> {
-        self.inner.lock_queue().items.iter().flatten().cloned().collect()
+        self.inner.lock_queue().iter().flatten().cloned().collect()
     }
 
     /// Whether a worker thread is running.
@@ -328,7 +325,7 @@ impl RefineWorker {
     pub fn finish(&self, timeout: Duration) {
         let finished = self.thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, f)| f.clone());
         if let Some(finished) = finished {
-            self.inner.lock_queue().items.push_back(None);
+            self.inner.lock_queue().push_back(None);
             self.inner.queue_cond.notify_all();
             finished.wait(timeout);
         }
@@ -339,7 +336,7 @@ impl RefineWorker {
     pub fn stop(&self, timeout: Duration) {
         self.inner.stopped.set();
         {
-            self.inner.lock_queue().items.push_back(None);
+            self.inner.lock_queue().push_back(None);
             self.inner.queue_cond.notify_all();
         }
         let taken = self.thread.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -348,7 +345,7 @@ impl RefineWorker {
         {
             let _ = handle.join();
         }
-        self.inner.lock_queue().items.clear();
+        self.inner.lock_queue().clear();
     }
 
     /// Live is about to take the model: in cooperative mode an in-flight refine gives way.
@@ -380,7 +377,7 @@ impl RefineWorker {
     #[must_use]
     pub fn take_queued(&self) -> Option<Arc<RefineTask>> {
         let mut queue = self.inner.lock_queue();
-        while let Some(item) = queue.items.pop_front() {
+        while let Some(item) = queue.pop_front() {
             if item.is_some() {
                 return item;
             }
@@ -406,17 +403,8 @@ impl Inner {
         if self.stopped.is_set() {
             return;
         }
-        let mut queue = self.lock_queue();
-        if queue.paused {
-            return;
-        }
-        queue.items.push_back(Some(task));
+        self.lock_queue().push_back(Some(task));
         self.queue_cond.notify_one();
-    }
-
-    fn active(&self) -> bool {
-        let queue = self.lock_queue();
-        !self.stopped.is_set() && !queue.paused
     }
 
     /// `queue.get(timeout)`: `None` on timeout, `Some(None)` for the sentinel.
@@ -424,7 +412,7 @@ impl Inner {
         let deadline = Instant::now() + timeout;
         let mut queue = self.lock_queue();
         loop {
-            if let Some(item) = queue.items.pop_front() {
+            if let Some(item) = queue.pop_front() {
                 return Some(item);
             }
             let now = Instant::now();
@@ -442,10 +430,6 @@ impl Inner {
             let Some(task) = item else { break };
             if self.stopped.is_set() {
                 break;
-            }
-            if self.lock_queue().paused {
-                // pause() may have missed this one if it raced in between.
-                continue;
             }
             if let Err(e) = self.process_task(&task) {
                 self.options.logger.line(&format!("[RefineWorker] task processing raised {}: {e}", e.python_name()));
@@ -469,14 +453,14 @@ impl Inner {
             self.wait_for_live_released();
         }
         let _guard = (!self.options.transcribe_manages_lock).then(|| self.model_lock.lock());
-        if !self.active() {
+        if self.stopped.is_set() {
             return Ok(Outcome::NotCurrent);
         }
         if cooperative && self.live_pending.load(Ordering::SeqCst) {
             return Err(AsrError::Aborted);
         }
         let result = if cooperative {
-            let should_abort = || self.live_pending.load(Ordering::SeqCst) || !self.active();
+            let should_abort = || self.live_pending.load(Ordering::SeqCst) || self.stopped.is_set();
             (self.transcribe_fn)(task, Some(&should_abort))
         } else {
             (self.transcribe_fn)(task, None)
@@ -485,7 +469,7 @@ impl Inner {
     }
 
     fn process_task(&self, task: &Arc<RefineTask>) -> Result<(), AsrError> {
-        if !self.active() {
+        if self.stopped.is_set() {
             return Ok(());
         }
         let transcription = match self.transcribe_task(task) {
@@ -493,8 +477,8 @@ impl Inner {
             Ok(Outcome::NotCurrent) => return Ok(()),
             Err(e) => return self.resubmit_after(task, e),
         };
-        // pause() may have landed during the inference: no spurious promotions.
-        if !self.active() {
+        // stop() may have landed during the inference.
+        if self.stopped.is_set() {
             return Ok(());
         }
         let result = RefineResult { task: task.clone(), text: transcription.text, words: transcription.words };
@@ -509,7 +493,7 @@ impl Inner {
     fn resubmit_after(&self, task: &Arc<RefineTask>, error: AsrError) -> Result<(), AsrError> {
         match error {
             AsrError::TemporarilyUnavailable => {
-                if self.active() {
+                if !self.stopped.is_set() {
                     self.options.clock.sleep(self.options.unavailable_retry_delay_s);
                 }
             }

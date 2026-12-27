@@ -749,6 +749,25 @@ fn speech_not_yet_refined_at_a_meeting_boundary_is_refined_into_the_meeting_it_w
 }
 
 #[test]
+fn a_window_closed_after_the_switch_to_mixed_sound_when_refined_then_its_row_is_rewritten() {
+    // given: a live segment, then the participants' sound stops and the mixed sound takes over
+    let (r, _conference) = ktalk_rig(false);
+    let (ingest, worker) = wired_by_hand(&r, vec![word("Раз", 0, 40), word("два", 50, 90)]);
+    r.asr.batch(&["раз два"]);
+    feed_pcm(&ingest);
+    ingest.tick(None);
+    r.live.emit_pcm_transition_marker(true, r.live.generation()).unwrap();
+    // when: the ingest closes the window only now
+    r.clock.advance(PCM_CHUNK_DURATION_S + SPEAKER_TURN_GAP);
+    ingest.tick(None);
+    run_queued(&worker);
+    // then
+    let rows = r.rows();
+    assert_eq!(text(&rows[0], "text"), "Раз два");
+    assert_eq!(field(&rows[0], "refined"), &Value::Bool(true));
+}
+
+#[test]
 fn a_window_built_before_a_meeting_boundary_submitted_after_it_queues_nothing() {
     // given
     let (r, _conference) = ktalk_rig(false);
