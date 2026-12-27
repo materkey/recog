@@ -11,9 +11,6 @@ pub(crate) struct RefineStream {
     pub(crate) drained_ms: Option<f64>,
     pub(crate) watermark_ms: f64,
     pub(crate) silence_ms: f64,
-    /// When the last chunk came, on the monotonic clock: for a source heard only
-    /// through its chunks.
-    pub(crate) last_chunk_at: f64,
     pub(crate) continuous_speech_ms: f64,
     pub(crate) sample_rate: u32,
 }
@@ -53,15 +50,6 @@ impl RefineStream {
         self.continuous_speech_ms += ms;
     }
 
-    /// The silence at `now` of a source heard only through its chunks. A chunk holds the
-    /// audio up to its arrival and the next one is due a stride later, so only the wait
-    /// beyond the stride is silence: a chunk some milliseconds late must not cut a turn
-    /// as a pause.
-    pub(crate) fn wait_for_chunk(&mut self, now: f64) {
-        self.silence_ms = 0.0;
-        self.silence((now - self.last_chunk_at - PCM_CHUNK_DURATION_S).max(0.0) * 1000.0);
-    }
-
     pub(crate) fn silence(&mut self, ms: f64) {
         self.silence_ms += ms;
         if self.silence_ms >= SPEAKER_TURN_GAP * 1000.0 {
@@ -75,7 +63,15 @@ impl RefineStream {
         if !(forced || monolog || self.silence_ms >= SPEAKER_TURN_GAP * 1000.0) {
             return None;
         }
-        let end = self.drained_ms?;
+        let window = self.take_until(self.drained_ms?)?;
+        if monolog {
+            self.continuous_speech_ms = 0.0;
+        }
+        Some(window)
+    }
+
+    /// Take the audio after the watermark up to `end`, its newest window's worth.
+    pub(crate) fn take_until(&mut self, end: f64) -> Option<(Vec<i16>, f64)> {
         let window_ms = (end - self.watermark_ms).min(PCM_REFINE_WINDOW_S * 1000.0);
         let target = (window_ms * f64::from(self.sample_rate) / 1000.0).round_ties_even() as usize;
         if target == 0 {
@@ -84,9 +80,6 @@ impl RefineStream {
         let pcm = pull_window(&self.ring, end, self.watermark_ms, target)?;
         let offset = (end - duration_ms(pcm.len(), self.sample_rate)).max(0.0);
         self.watermark_ms = end;
-        if monolog {
-            self.continuous_speech_ms = 0.0;
-        }
         Some((pcm, offset))
     }
 }

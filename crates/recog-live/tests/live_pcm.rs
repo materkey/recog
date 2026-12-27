@@ -505,7 +505,7 @@ fn live_asr_running_transcribing_directly_holds_refine_back_until_it_returns() {
 fn task(r: &Rig, pid: &str, base: f64) -> RefineTask {
     RefineTask {
         source: recog_live::refine::RefineSource::Participant(pid.into()),
-        pcm_samples: loud(16_000),
+        pcm_samples: loud(20 * 16_000),
         offset_base_ms: base,
         submitted_at: T0,
         meeting_generation: r.live.generation(),
@@ -529,6 +529,27 @@ fn a_window_without_live_segments_submitting_skips_it_and_one_with_reaches_the_w
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].source, recog_live::refine::RefineSource::Participant("a".into()));
     assert!((queued[0].offset_base_ms - 0.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_window_cut_inside_a_turn_when_submitted_then_only_the_rows_it_covers_are_addressed() {
+    // given: three rows, the window ends with the second
+    let (r, _conference) = ktalk_rig(false);
+    ingest(&r);
+    let worker = refine_worker(&r);
+    for (id, start) in [(1, 0.0), (2, 3000.0), (3, 6000.0)] {
+        r.live.register_pcm_live_segment("a", id, start, start + 3000.0);
+    }
+    // when
+    r.live.submit_refine(RefineTask { pcm_samples: loud(6 * 16_000), ..task(&r, "a", 0.0) });
+    r.live.submit_refine(RefineTask { pcm_samples: loud(3 * 16_000), ..task(&r, "a", 6000.0) });
+    // then
+    let addressed: Vec<Vec<i64>> = worker
+        .queued_tasks()
+        .iter()
+        .map(|t| t.target.as_ref().unwrap().segments.iter().map(|s| s.0).collect())
+        .collect();
+    assert_eq!(addressed, [vec![1, 2], vec![3]]);
 }
 
 fn word(text: &str, start: i64, end: i64) -> Word {

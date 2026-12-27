@@ -7,7 +7,9 @@ session when it is built.
 The session is tests/fixtures/golden_ktalk_pcm/: a synthetic KTalk call made by
 the Python session maker, its ASR answers filled in by the Python replay, both
 recorded before the Python side went (the commit "Freeze the golden session the
-e2e live-process test replays").
+e2e live-process test replays"). Its refine answers were later divided among the
+windows recog takes since it hears a participant's pauses, the words and their
+times kept.
 """
 
 import gzip

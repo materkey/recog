@@ -15,8 +15,8 @@
 //! - ASR gate: while ASR cannot serve, nothing is drained (draining is destructive);
 //!   a batch whose callback found ASR unavailable is held and dispatched first.
 //! - Refine: every chunk's samples (the 600 ms overlap of production payloads
-//!   stripped) go into a per-pid ring and advance the pid's audio clock; the gap and
-//!   monolog triggers build [`RefineTask`]s from the drained part of the ring.
+//!   stripped) go into a per-pid ring and advance the pid's audio clock; a turn that
+//!   ended or fills a window becomes a [`RefineTask`] (`participant_refine.rs`).
 //!
 //! The arithmetic follows Python's step by step, so the same input gives the same
 //! floats: the differential test compares them exactly.
@@ -40,8 +40,8 @@ use crate::config::{
     PCM_BATCH_INTERVAL_MS, PCM_CHUNK_OVERLAP_MS, PCM_CHUNK_PAYLOAD_S, PCM_MAX_BATCH_SIZE, PCM_SILENCE_WATCHDOG_S,
 };
 use crate::log::Logger;
+use crate::participant_refine::ParticipantRefine;
 use crate::refine::{Event, RefineSource, RefineTask};
-use crate::refine_stream::{RefineStream, duration_ms};
 
 /// The default sample rate when a chunk says 0, Python's `sample_rate or 16000`.
 const DEFAULT_SAMPLE_RATE: u32 = 16_000;
@@ -112,8 +112,6 @@ pub struct PidRefineState {
     pub audio_ms: f64,
     pub drained_ms: Option<f64>,
     pub watermark_ms: Option<f64>,
-    pub silence_ms: Option<f64>,
-    pub continuous_speech_ms: Option<f64>,
     pub sample_rate: Option<u32>,
 }
 
@@ -188,7 +186,7 @@ struct State {
     meeting_active_since: Option<f64>,
     last_drain_generation: Option<i64>,
     refine_submit_callback: Option<RefineSubmit>,
-    streams: BTreeMap<String, RefineStream>,
+    streams: BTreeMap<String, ParticipantRefine>,
     /// Python's insertion order for the refine candidates of a tick.
     pid_audio_order: Vec<String>,
 }
@@ -379,7 +377,7 @@ impl PerSpeakerIngest {
     }
 
     /// Under the lock: the watchdog, the batch (the held one first) while ASR can
-    /// serve, the silence counters, and the pids refine looks at.
+    /// serve, and the pids refine looks at.
     fn collect_tick(&self, now: f64) -> (Vec<BatchedChunk>, Option<i64>, Vec<String>) {
         let inner = &self.inner;
         let mut batch = Vec::new();
@@ -395,8 +393,6 @@ impl PerSpeakerIngest {
             batch_generation = state.last_drain_generation;
         }
         // While ASR is unavailable the gate stays shut: draining is destructive.
-        let at = inner.clock.monotonic();
-        state.streams.values_mut().for_each(|stream| stream.wait_for_chunk(at));
         if state.refine_submit_callback.is_some() {
             active_pids = state.pid_audio_order.clone();
         }
@@ -418,9 +414,11 @@ impl PerSpeakerIngest {
                     state.pending_retry_batch = Some(batch.to_vec());
                 }
                 inner.logger.line("[PerSpeakerIngest] ASR unavailable — holding batch for retry");
+                return true;
             }
             Err(e) => inner.logger.line(&format!("[PerSpeakerIngest] transcribe callback raised: {e}")),
         }
+        inner.open_to_refine(batch, batch_generation);
         true
     }
 
@@ -485,7 +483,7 @@ impl PerSpeakerIngest {
     /// The pid's audio clock (ms): the overlap-stripped audio enqueued this meeting.
     #[must_use]
     pub fn get_pid_audio_ms(&self, pid: &str) -> f64 {
-        self.inner.lock().streams.get(pid).map_or(0.0, |s| s.audio_ms)
+        self.inner.lock().streams.get(pid).map_or(0.0, |s| s.stream.audio_ms)
     }
 
     /// The chunks buffered per pid (empty lists of pids already drained included).
@@ -504,23 +502,18 @@ impl PerSpeakerIngest {
     #[must_use]
     pub fn refine_state(&self, pid: &str) -> Option<PidRefineState> {
         let state = self.inner.lock();
-        let stream = state.streams.get(pid)?;
+        let stream = &state.streams.get(pid)?.stream;
         Some(PidRefineState {
             ring: stream.ring_entries(),
             audio_ms: stream.audio_ms,
             drained_ms: stream.drained_ms,
             watermark_ms: Some(stream.watermark_ms),
-            silence_ms: Some(stream.silence_ms),
-            continuous_speech_ms: Some(stream.continuous_speech_ms),
             sample_rate: Some(stream.sample_rate),
         })
     }
 
-    /// A refine task for `pid` when the gap or the monolog trigger fired, else None.
-    ///
-    /// The window spans the drained audio after the watermark, capped at
-    /// `PCM_REFINE_WINDOW_S`; the watermark moves to the drained end atomically, and a
-    /// monolog trigger also resets the continuous-speech counter.
+    /// A refine task for `pid` when a turn of its drained audio ended or fills a window,
+    /// else None. The watermark moves to the window's end atomically.
     pub fn get_refine_candidate(&self, pid: &str) -> Option<RefineTask> {
         self.refine_candidate(pid, false)
     }
@@ -529,14 +522,14 @@ impl PerSpeakerIngest {
     /// what a meeting boundary would otherwise drop with the rings.
     pub fn take_unrefined_speech(&self) -> Vec<RefineTask> {
         let pids = self.inner.lock().pid_audio_order.clone();
-        pids.iter().filter_map(|pid| self.refine_candidate(pid, true)).collect()
+        pids.iter().flat_map(|pid| std::iter::from_fn(|| self.refine_candidate(pid, true))).collect()
     }
 
-    /// `get_refine_candidate`, or with `forced` whether a trigger fired or not.
-    fn refine_candidate(&self, pid: &str, forced: bool) -> Option<RefineTask> {
+    /// `get_refine_candidate`, or with `rest` also a turn still going on.
+    fn refine_candidate(&self, pid: &str, rest: bool) -> Option<RefineTask> {
         let inner = &self.inner;
         let mut state = inner.lock();
-        let (pcm, offset_base_ms) = state.streams.get_mut(pid)?.take_window(forced)?;
+        let (pcm, offset_base_ms) = state.streams.get_mut(pid)?.take(inner.clock.monotonic(), rest)?;
         Some(RefineTask {
             source: RefineSource::Participant(pid.to_owned()),
             pcm_samples: pcm,
@@ -613,20 +606,17 @@ fn strip_overlap(samples: &mut Vec<i16>, first_chunk_for_pid: bool, sample_rate:
     }
 }
 
-/// The samples onto the pid's audio timeline and refine ring, its silence reset and
-/// its continuous speech grown; the chunk's (start, end) on that timeline, (0, 0) for
-/// no audio.
+/// The samples onto the pid's audio timeline and refine ring; the chunk's (start, end)
+/// on that timeline, (0, 0) for no audio.
 fn append_to_ring(state: &mut State, pid: &str, samples: Vec<i16>, sample_rate: u32, at: f64) -> (f64, f64) {
     if samples.is_empty() {
         return (0.0, 0.0);
     }
     let stream = state.streams.entry(pid.to_owned()).or_insert_with(|| {
         state.pid_audio_order.push(pid.to_owned());
-        RefineStream::default()
+        ParticipantRefine::default()
     });
-    stream.speech(duration_ms(samples.len(), sample_rate));
-    stream.last_chunk_at = at;
-    stream.append(samples, sample_rate)
+    stream.append(samples, sample_rate, at)
 }
 
 /// The chunk into the pid's buffer at its sequence's place, the oldest dropped past
@@ -671,6 +661,20 @@ impl Inner {
         }
     }
 
+    /// The first pass is over for the batch's audio, its rows are written: refine may
+    /// take it. A held batch has no rows yet, and a window is taken only once.
+    fn open_to_refine(&self, batch: &[BatchedChunk], batch_generation: Option<i64>) {
+        let mut state = self.lock();
+        if batch_generation != Some((self.generation)()) {
+            return;
+        }
+        for chunk in batch {
+            if let Some(refine) = state.streams.get_mut(&chunk.pid) {
+                refine.stream.drained(chunk.pid_audio_ms_end);
+            }
+        }
+    }
+
     fn drain_batch(&self, state: &mut State) -> Vec<BatchedChunk> {
         let current_gen = (self.generation)();
         state.last_drain_generation = Some(current_gen);
@@ -695,9 +699,6 @@ impl Inner {
                 continue;
             }
             let pcm = decode_pcm_int16(&buffered.chunk.pcm);
-            if let Some(stream) = state.streams.get_mut(&best_pid) {
-                stream.drained(buffered.pid_audio_ms_end);
-            }
             let chunk = buffered.chunk;
             batch.push(BatchedChunk {
                 pid: chunk.pid,

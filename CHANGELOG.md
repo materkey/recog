@@ -7,6 +7,16 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-27
+
+### Changed
+
+- The final text of a conference participant's speech has fewer misheard words
+  where a long turn was cut: recog now hears the participant's pauses and cuts
+  between words. A turn that ended gets its final text without waiting for the
+  next one. Text that was waiting for its second pass when participants' audio
+  dropped out no longer keeps the first draft. Run `cargo setup` between calls.
+
 ## 2026-12-23
 
 ### Changed

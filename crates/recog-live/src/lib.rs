@@ -24,6 +24,7 @@ pub mod echo;
 pub mod golden;
 pub mod live;
 pub mod log;
+mod participant_refine;
 pub mod per_speaker;
 pub mod refine;
 mod refine_stream;

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use recog_live::asr::AsrError;
 use recog_live::clock::ManualClock;
 use recog_live::config::{
-    PCM_BATCH_INTERVAL_MS, PCM_CHUNK_DURATION_S, PCM_CHUNK_OVERLAP_MS, PCM_CHUNK_PAYLOAD_S, PCM_REFINE_MONOLOG_CAP_S,
-    PCM_REFINE_WINDOW_S, PCM_SILENCE_WATCHDOG_S, SPEAKER_TURN_GAP,
+    PCM_BATCH_INTERVAL_MS, PCM_CHUNK_DURATION_S, PCM_CHUNK_OVERLAP_MS, PCM_CHUNK_PAYLOAD_S, PCM_REFINE_WINDOW_S,
+    PCM_SILENCE_WATCHDOG_S, SPEAKER_TURN_GAP,
 };
 use recog_live::log::{Captured, Logger};
 use recog_live::per_speaker::{BatchedChunk, IngestOptions, PcmChunk, PerSpeakerIngest, TranscribeCallback};
@@ -32,8 +32,44 @@ fn timed(pid: &str, seq: i64, start: f64, end: f64) -> PcmChunk {
     PcmChunk { chunk_start_ts: start, chunk_end_ts: end, ..chunk(pid, seq) }
 }
 
+/// Samples of one level; 3000 is speech, 0 is silence.
+fn level(seconds: f64, value: i16) -> Vec<u8> {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let samples = (seconds * f64::from(SR)) as usize;
+    value.to_le_bytes().repeat(samples)
+}
+
 fn second(pid: &str, seq: i64) -> PcmChunk {
-    PcmChunk { pcm: vec![0; 2 * SR as usize], ..chunk(pid, seq) }
+    PcmChunk { pcm: level(1.0, 3000), ..chunk(pid, seq) }
+}
+
+/// A chunk of one stride made of (seconds, level) pieces.
+fn stride(seq: i64, pieces: &[(f64, i16)]) -> PcmChunk {
+    PcmChunk { pcm: pieces.iter().flat_map(|&(seconds, value)| level(seconds, value)).collect(), ..chunk("p1", seq) }
+}
+
+const SPEECH: &[(f64, i16)] = &[(3.0, 3000)];
+const SILENCE: &[(f64, i16)] = &[(3.0, 0)];
+
+/// The windows p1 gives after `chunks` came on time, each as (start, end) in seconds.
+fn windows(chunks: &[&[(f64, i16)]]) -> (PerSpeakerIngest, Vec<(f64, f64)>) {
+    let clock = clock100();
+    let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
+    let mut taken = Vec::new();
+    for (seq, pieces) in (1..).zip(chunks) {
+        ingest.enqueue(stride(seq, pieces));
+        ingest.tick(now(&clock));
+        taken.extend(ingest.get_refine_candidate("p1").as_ref().map(span));
+        clock.advance(PCM_CHUNK_DURATION_S);
+    }
+    (ingest, taken)
+}
+
+fn span(task: &recog_live::refine::RefineTask) -> (f64, f64) {
+    let start = task.offset_base_ms / 1000.0;
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = task.pcm_samples.len() as f64 / f64::from(SR);
+    (start, start + seconds)
 }
 
 type Received = Arc<Mutex<Vec<Vec<BatchedChunk>>>>;
@@ -419,38 +455,6 @@ fn production_payloads_when_enqueued_then_the_overlap_is_stripped_from_the_secon
 }
 
 #[test]
-fn wait_past_the_stride_when_another_chunk_arrives_then_silence_counts_up_and_snaps_back() {
-    let clock = clock100();
-    let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
-    let silence = |i: &PerSpeakerIngest| i.refine_state("p1").unwrap().silence_ms.unwrap();
-    ingest.enqueue(second("p1", 1));
-    assert_eq!(silence(&ingest), 0.0);
-    clock.advance(PCM_CHUNK_DURATION_S);
-    ingest.tick(now(&clock));
-    assert_eq!(silence(&ingest), 0.0);
-    for waited in [200.0, 400.0] {
-        clock.advance(0.2);
-        ingest.tick(now(&clock));
-        assert!((silence(&ingest) - waited).abs() < 1e-6);
-    }
-    ingest.enqueue(second("p1", 2));
-    assert_eq!(silence(&ingest), 0.0);
-}
-
-#[test]
-fn silence_past_the_turn_gap_when_ticking_then_continuous_speech_resets() {
-    let clock = clock100();
-    let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
-    ingest.enqueue(second("p1", 1));
-    ingest.enqueue(second("p1", 2));
-    assert_eq!(ingest.refine_state("p1").unwrap().continuous_speech_ms, Some(2000.0));
-    advance_silence_past_turn_gap(&ingest, &clock);
-    let state = ingest.refine_state("p1").unwrap();
-    assert!(state.silence_ms.unwrap() >= SPEAKER_TURN_GAP * 1000.0);
-    assert_eq!(state.continuous_speech_ms, Some(0.0));
-}
-
-#[test]
 fn populated_refine_state_when_drained_then_every_counter_is_gone() {
     let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), options(1000, 1000));
     ingest.enqueue(second("p1", 1));
@@ -478,13 +482,6 @@ fn five_seconds_then_a_turn_gap_when_asking_for_a_candidate_then_the_whole_windo
     assert!(ingest.get_refine_candidate("p1").is_none());
 }
 
-/// Speech of one stride, its audio 3 s long without an overlap.
-fn stride(seq: i64) -> PcmChunk {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let samples = PCM_CHUNK_DURATION_S as usize * SR as usize;
-    PcmChunk { pcm: vec![0; 2 * samples], ..chunk("p1", seq) }
-}
-
 #[test]
 fn chunks_a_tick_late_mid_turn_when_ticking_then_the_turn_is_cut_only_after_they_stop() {
     let clock = clock100();
@@ -500,7 +497,7 @@ fn chunks_a_tick_late_mid_turn_when_ticking_then_the_turn_is_cut_only_after_they
         }
     };
     for seq in 1..=3 {
-        ingest.enqueue(stride(seq));
+        ingest.enqueue(stride(seq, SPEECH));
         ingest.tick(now(&clock));
         if seq < 3 {
             tick_for(PCM_CHUNK_DURATION_S + interval);
@@ -516,7 +513,7 @@ fn chunks_a_tick_late_mid_turn_when_ticking_then_the_turn_is_cut_only_after_they
 fn a_tick_held_up_past_the_pause_when_the_next_one_runs_then_the_whole_wait_counts() {
     let clock = clock100();
     let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
-    ingest.enqueue(stride(1));
+    ingest.enqueue(stride(1, SPEECH));
     ingest.tick(now(&clock));
     clock.advance(PCM_CHUNK_DURATION_S + SPEAKER_TURN_GAP);
     ingest.tick(now(&clock));
@@ -524,28 +521,67 @@ fn a_tick_held_up_past_the_pause_when_the_next_one_runs_then_the_whole_wait_coun
 }
 
 #[test]
-fn fifteen_seconds_of_continuous_speech_when_asking_for_a_candidate_then_the_monolog_trigger_fires() {
+fn a_pause_heard_in_the_samples_when_chunks_keep_coming_then_the_turn_is_taken_with_it() {
+    let (_ingest, taken) = windows(&[SPEECH, SPEECH, SILENCE, SPEECH]);
+    assert_eq!(taken, [(0.0, 9.0)]);
+}
+
+#[test]
+fn quiet_with_speech_after_it_when_no_chunk_ends_in_a_full_pause_then_the_turn_goes_on() {
+    let ends_quiet: &[(f64, i16)] = &[(1.0, 3000), (2.0, 0)];
+    let starts_quiet: &[(f64, i16)] = &[(1.0, 0), (2.0, 3000)];
+    assert_eq!(windows(&[ends_quiet, starts_quiet, SPEECH]).1, []);
+    assert_eq!(windows(&[ends_quiet, SILENCE, SPEECH]).1, [(0.0, 6.0)]);
+}
+
+#[test]
+fn silence_alone_when_chunks_keep_coming_or_the_meeting_ends_then_no_window() {
+    let (ingest, taken) = windows(&[SILENCE; 9]);
+    assert_eq!(taken, []);
+    assert!(ingest.take_unrefined_speech().is_empty());
+}
+
+#[test]
+fn a_turn_longer_than_a_window_when_it_has_a_short_pause_then_it_is_cut_there_and_goes_on_from_there() {
+    let before: &[(f64, i16)] = &[(2.8, 3000), (0.2, 0)];
+    let after: &[(f64, i16)] = &[(0.2, 0), (2.8, 3000)];
+    // the pause is at 12 s, the window fills at 18 s
+    let (ingest, taken) = windows(&[SPEECH, SPEECH, SPEECH, before, after, SPEECH, SPEECH]);
+    assert_eq!(taken, [(0.0, 12.0)]);
+    assert_eq!(ingest.take_unrefined_speech().iter().map(span).collect::<Vec<_>>(), [(12.0, 21.0)]);
+}
+
+#[test]
+fn a_chunk_that_would_overfill_the_window_when_it_comes_then_the_turn_is_cut_before_it() {
+    let two: &[(f64, i16)] = &[(2.0, 3000)];
+    for four in [&[(4.0, 3000)], &[(4.0, 0)]] {
+        // 17 s wait when four more come
+        let (_ingest, taken) = windows(&[SPEECH, SPEECH, SPEECH, SPEECH, SPEECH, two, four]);
+        assert_eq!(taken, [(0.0, 17.0)]);
+    }
+    let (ingest, taken) = windows(&[&[(8.0, 3000)], &[(13.0, 3000)]]);
+    assert_eq!(taken, [(0.0, 8.0)]);
+    assert_eq!(ingest.take_unrefined_speech().iter().map(span).collect::<Vec<_>>(), [(8.0, 21.0)]);
+}
+
+#[test]
+fn a_backlog_with_speech_right_after_the_window_when_cut_then_the_quieter_boundary_is_taken() {
     let clock = clock100();
     let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
-    #[allow(clippy::cast_possible_truncation)]
-    let seconds = PCM_REFINE_MONOLOG_CAP_S as i64;
-    for s in 1..=seconds {
-        ingest.enqueue(second("p1", s));
+    let half_quiet: &[(f64, i16)] = &[(2.5, 3000), (0.5, 0)];
+    let less_quiet: &[(f64, i16)] = &[(2.7, 3000), (0.3, 0)];
+    for (seq, pieces) in (1..).zip([SPEECH, SPEECH, SPEECH, SPEECH, half_quiet, less_quiet, SPEECH]) {
+        ingest.enqueue(stride(seq, pieces));
     }
     ingest.tick(now(&clock));
-    let state = ingest.refine_state("p1").unwrap();
-    assert!(state.continuous_speech_ms.unwrap() >= PCM_REFINE_MONOLOG_CAP_S * 1000.0);
-    assert_eq!(state.silence_ms, Some(0.0));
-    let task = ingest.get_refine_candidate("p1").unwrap();
-    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    let expected = seconds as usize * SR as usize;
-    assert_eq!(task.pcm_samples.len(), expected);
-    assert_eq!(task.offset_base_ms, 0.0);
-    let state = ingest.refine_state("p1").unwrap();
-    assert_eq!(state.continuous_speech_ms, Some(0.0));
-    #[allow(clippy::cast_precision_loss)]
-    let watermark = seconds as f64 * 1000.0;
-    assert_eq!(state.watermark_ms, Some(watermark));
+    assert_eq!(ingest.get_refine_candidate("p1").as_ref().map(span), Some((0.0, 15.0)));
+}
+
+#[test]
+fn a_turn_longer_than_a_window_when_its_only_pause_is_early_then_the_window_keeps_its_context() {
+    let before: &[(f64, i16)] = &[(2.5, 3000), (0.5, 0)];
+    let (_ingest, taken) = windows(&[SPEECH, before, SPEECH, SPEECH, SPEECH, SPEECH, SPEECH]);
+    assert_eq!(taken, [(0.0, 18.0)]);
 }
 
 #[test]
@@ -591,19 +627,16 @@ fn a_candidate_taken_when_asking_again_without_new_audio_then_none() {
 }
 
 #[test]
-fn thirty_seconds_of_speech_when_the_monolog_trigger_fires_then_the_window_is_capped_at_twenty() {
+fn a_backlog_drained_at_once_when_asking_for_candidates_then_no_window_is_too_long_and_none_is_lost() {
     let clock = clock100();
     let ingest = PerSpeakerIngest::new(Arc::new(|_| Ok(())), with_clock(&clock));
-    for s in 1..=30 {
+    for s in 1..=26 {
         ingest.enqueue(second("p1", s));
     }
     ingest.tick(now(&clock));
-    let task = ingest.get_refine_candidate("p1").unwrap();
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let window = (PCM_REFINE_WINDOW_S * f64::from(SR)) as usize;
-    assert_eq!(task.pcm_samples.len(), window);
-    assert_eq!(task.offset_base_ms, 30_000.0 - PCM_REFINE_WINDOW_S * 1000.0);
-    assert_eq!(ingest.refine_state("p1").unwrap().watermark_ms, Some(30_000.0));
+    assert_eq!(ingest.get_refine_candidate("p1").as_ref().map(span), Some((0.0, 18.0)));
+    assert!(ingest.get_refine_candidate("p1").is_none());
+    assert_eq!(ingest.take_unrefined_speech().iter().map(span).collect::<Vec<_>>(), [(18.0, 26.0)]);
 }
 
 #[test]
@@ -651,6 +684,25 @@ fn callback_finding_asr_unavailable_when_ticking_again_then_the_same_batch_is_di
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0], calls[1]);
     assert_eq!(captured.lines(), vec!["[PerSpeakerIngest] ASR unavailable — holding batch for retry"]);
+}
+
+#[test]
+fn a_batch_held_for_a_retry_when_its_turn_has_ended_then_it_is_refined_only_after_its_first_pass() {
+    let fail_first = Arc::new(AtomicBool::new(true));
+    let clock = clock100();
+    let ingest =
+        PerSpeakerIngest::new(
+            Arc::new(move |_: &[BatchedChunk]| {
+                if fail_first.swap(false, Ordering::SeqCst) { Err(AsrError::TemporarilyUnavailable) } else { Ok(()) }
+            }),
+            with_clock(&clock),
+        );
+    ingest.enqueue(stride(1, SPEECH));
+    ingest.enqueue(stride(2, SILENCE));
+    ingest.tick(now(&clock));
+    assert!(ingest.get_refine_candidate("p1").is_none(), "its rows are not written yet");
+    ingest.tick(now(&clock));
+    assert_eq!(ingest.get_refine_candidate("p1").as_ref().map(span), Some((0.0, 6.0)));
 }
 
 #[test]

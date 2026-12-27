@@ -212,7 +212,7 @@ fn the_frozen_ktalk_call_when_replayed_then_every_asr_call_answered_and_both_rem
     assert_eq!(written, summary);
     let summary = summary.as_object().unwrap().clone();
     assert_eq!(summary.get("asr_misses"), Some(&Value::Int(0)));
-    assert_eq!(summary.get("events"), Some(&Value::Int(31)));
+    assert_eq!(summary.get("events"), Some(&Value::Int(32)));
     assert_eq!(summary.get("session").and_then(Value::as_str), Some(session.display().to_string().as_str()));
     // and the transcript holds both remote speakers on their PCM, refined
     let rows = rows(&out.join("data"));

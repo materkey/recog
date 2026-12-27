@@ -40,6 +40,7 @@ use crate::live::{SILENCE_CHECK_INTERVAL_S, SYSTEM_AUDIO_SPEAKER};
 use crate::log::Logger;
 use crate::per_speaker::{BatchedChunk, PerSpeakerIngest};
 use crate::refine::{CaptureTrack, RefineResult, RefineSource, RefineTarget, RefineTask, RefineWorker};
+use crate::refine_stream::duration_ms;
 
 /// Where stdout text goes: `sys.stdout.write(text)`, no newline added.
 pub type Out = Arc<dyn Fn(&str) + Send + Sync>;
@@ -1933,13 +1934,14 @@ impl Live {
         }
         let RefineSource::Participant(pid) = &task.source else { return None };
         let meeting_path = self.storage()?.current_meeting_path()?;
-        let task_end_ms = task.offset_base_ms + PCM_REFINE_WINDOW_S * 1000.0;
+        // A long turn is cut before its newest rows: those wait for the next window.
+        let task_end_ms = task.offset_base_ms + duration_ms(task.pcm_samples.len(), SAMPLE_RATE);
         let segments: Vec<(i64, f64, f64)> = st
             .pcm_live_segments
             .get(pid)?
             .iter()
             .copied()
-            .filter(|&(_, start, end)| end >= task.offset_base_ms && start <= task_end_ms)
+            .filter(|&(_, start, end)| end > task.offset_base_ms && start < task_end_ms)
             .collect();
         (!segments.is_empty()).then_some(RefineTarget { meeting_path, segments })
     }

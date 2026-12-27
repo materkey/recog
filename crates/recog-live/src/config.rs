@@ -32,7 +32,8 @@ pub const PCM_SILENCE_WATCHDOG_S: f64 = 30.0;
 /// The trailing refine window (seconds).
 pub const PCM_REFINE_WINDOW_S: f64 = 20.0;
 
-/// Continuous speech without a gap that still triggers a refine (seconds).
+/// Continuous speech of the microphone or the system audio without a gap that still
+/// triggers a refine (seconds).
 pub const PCM_REFINE_MONOLOG_CAP_S: f64 = 15.0;
 
 /// While a capture buffer holds no more than this (seconds), its start time is
