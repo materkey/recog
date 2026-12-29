@@ -63,6 +63,7 @@ main() {
     [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] || fail "Пакеты Recog собраны для Linux x86-64."
     [ "$(id -u)" != 0 ] || fail "Запустите команду от обычного пользователя, без sudo."
     has sudo || fail "Для установки пакета нужен sudo."
+    has gpg || fail "Для проверки ключа репозитория нужен gpg. Установите пакет gnupg и повторите команду."
     if [ "$setup" = true ]; then
         systemctl --user show-environment >/dev/null 2>&1 ||
             fail "Откройте терминал в сеансе пользователя с systemd и повторите команду."
@@ -83,11 +84,9 @@ main() {
         /*) cp "$key" "$tmp/recog.asc" ;;
         *) fetch "$key" "$tmp/recog.asc" || fail "Не удалось скачать ключ репозитория $key." ;;
     esac
-    if has gpg; then
-        mkdir -m 0700 "$tmp/gnupg"
-        gpg --homedir "$tmp/gnupg" --show-keys --with-colons "$tmp/recog.asc" 2>/dev/null |
-            grep -q "^fpr:.*:$fingerprint:" || fail "Скачанный ключ не совпал с ключом Recog $fingerprint."
-    fi
+    mkdir -m 0700 "$tmp/gnupg"
+    gpg --homedir "$tmp/gnupg" --show-keys --with-colons "$tmp/recog.asc" 2>/dev/null |
+        grep -q "^fpr:.*:$fingerprint:" || fail "Скачанный ключ не совпал с ключом Recog $fingerprint."
     "install_$manager"
 
     if [ "$setup" = true ]; then

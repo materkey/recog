@@ -7,6 +7,14 @@ Refactors and fixes without a visible effect stay in `git log`. An entry is
 written in the same commit as the change; the commit hashes lead to the
 reasoning.
 
+## 2026-12-29
+
+### Changed
+
+- `install.sh` stops when `gpg` is missing instead of installing the repository
+  key unchecked. On a minimal Debian or Ubuntu run `sudo apt install gnupg`
+  first. Existing installations need nothing.
+
 ## 2026-12-27
 
 ### Changed
